@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WorkFlow Voice — Your Business. Just Speak.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/tokens.css" />
+  <link rel="stylesheet" href="/css/base.css" />
+  <link rel="stylesheet" href="/css/auth.css" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <link rel="stylesheet" href="/css/voice.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "@pipecat-ai/client-js": "https://esm.sh/@pipecat-ai/client-js@1.20.0",
+      "@voqalize/client-transport": "https://esm.sh/@voqalize/client-transport@0.6.0"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <!-- AUTHENTICATION VIEW -->
+  <div id="auth-screen" class="auth-shell hidden">
+    <aside class="auth-hero">
+      <div class="auth-hero-top">
+        <div class="brand-lockup light">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="11" fill="#C9F158"/><path d="M9 18v0M13.5 13v10M18 9v18M22.5 13v10M27 18v0" stroke="#0E2F26" stroke-width="2.8" stroke-linecap="round"/></svg>
+          </span>
+          <div>
+            <div class="brand-name">WorkFlow Voice</div>
+            <div class="brand-tag">Your Business. Just Speak.</div>
+          </div>
+        </div>
+        <span class="hero-pill">Voice-First Platform</span>
+      </div>
+
+      <div class="auth-hero-copy">
+        <h1>Run your counter,<br /><em>just by speaking.</em></h1>
+        <p>From neighborhood kirana stores and daily dairies to pharmacies, hardware shops, and service studios — speak naturally and watch every sale, stock update, and payment record itself.</p>
+      </div>
+
+      <div class="auth-preview-strip">
+        <div class="voice-chip-demo">
+          <span class="pulse-dot lime"></span>
+          <span>"Ramesh paid 2,000 rupees."</span>
+        </div>
+        <div class="voice-chip-demo">
+          <span class="pulse-dot coral"></span>
+          <span>"Which products are running low?"</span>
+        </div>
+        <div class="voice-chip-demo">
+          <span class="pulse-dot ivory"></span>
+          <span>"Record a sale of 5 kg Basmati Rice."</span>
+        </div>
+      </div>
+
+      <div class="auth-demo-card">
+        <div>
+          <div class="demo-eyebrow">Live Indian Demo Profiles</div>
+          <div class="demo-creds"><strong>ananya@workflowvoice.in</strong> · <span>Demo@2026</span></div>
+          <div class="demo-sub">Includes Shree Lakshmi Kirana (Retail) &amp; Gokul Fresh Dairy</div>
+        </div>
+        <button id="fill-demo-btn" class="btn btn-lime btn-sm" type="button">Use Demo</button>
+      </div>
+    </aside>
+
+    <main class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-tabs" role="tablist">
+          <button class="auth-tab active" data-auth-tab="login" type="button">Sign In</button>
+          <button class="auth-tab" data-auth-tab="signup" type="button">Create Account</button>
+        </div>
+
+        <!-- Login Form -->
+        <form id="login-form" class="auth-form">
+          <h2>Welcome back</h2>
+          <p class="muted">Sign in with your email address or phone number.</p>
+          <label class="field">
+            <span>Email or phone number</span>
+            <input type="text" name="identifier" placeholder="ananya@workflowvoice.in or 9876543210" required autocomplete="username" />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input type="password" name="password" placeholder="Enter your password" required autocomplete="current-password" />
+          </label>
+          <div class="auth-row">
+            <label class="checkbox">
+              <input type="checkbox" name="remember_me" checked />
+              <span>Remember me for 30 days</span>
+            </label>
+            <button id="open-forgot-btn" class="link-btn" type="button">Forgot password?</button>
+          </div>
+          <div id="login-error" class="form-error hidden"></div>
+          <button class="btn btn-forest btn-lg btn-block" type="submit">Sign In to Workspace</button>
+        </form>
+
+        <!-- Sign Up Form -->
+        <form id="signup-form" class="auth-form hidden">
+          <h2>Start your voice workspace</h2>
+          <p class="muted">Create your account and customize your business dashboard in one minute.</p>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>Full name</span>
+              <input type="text" name="full_name" placeholder="Ananya Kulkarni" required />
+            </label>
+            <label class="field">
+              <span>Business name</span>
+              <input type="text" name="business_name" placeholder="Shree Ganesh Store" required />
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>Email address</span>
+              <input type="email" name="email" placeholder="you@business.in" required autocomplete="email" />
+            </label>
+            <label class="field">
+              <span>Phone number</span>
+              <input type="tel" name="phone" placeholder="9876543210" required autocomplete="tel" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Business type</span>
+            <select name="business_type" required>
+              <option value="retail">Retail &amp; Kirana</option>
+              <option value="dairy">Dairy &amp; Milk Supply</option>
+              <option value="pharmacy">Pharmacy &amp; Medical</option>
+              <option value="hardware">Hardware Store</option>
+              <option value="wholesale">Wholesale &amp; Distribution</option>
+              <option value="services">Services &amp; Studio</option>
+              <option value="other">Other Small Business</option>
+            </select>
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>Password</span>
+              <input type="password" name="password" minlength="8" placeholder="Min. 8 characters" required autocomplete="new-password" />
+            </label>
+            <label class="field">
+              <span>Confirm password</span>
+              <input type="password" name="confirm_password" minlength="8" placeholder="Repeat password" required autocomplete="new-password" />
+            </label>
+          </div>
+          <div id="signup-error" class="form-error hidden"></div>
+          <button class="btn btn-coral btn-lg btn-block" type="submit">Create Account &amp; Setup</button>
+        </form>
+
+        <!-- Forgot / Reset Form -->
+        <form id="forgot-form" class="auth-form hidden">
+          <h2>Reset your password</h2>
+          <p class="muted">Enter your email or phone number to generate a single-use reset token.</p>
+          <label class="field">
+            <span>Email or phone number</span>
+            <input type="text" name="identifier" required placeholder="you@business.in" />
+          </label>
+          <div id="forgot-message" class="form-info hidden"></div>
+          <div id="reset-fields" class="hidden">
+            <label class="field">
+              <span>Reset token</span>
+              <input type="text" name="token" placeholder="Paste reset token" />
+            </label>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>New password</span>
+                <input type="password" name="new_password" minlength="8" placeholder="Min. 8 chars" />
+              </label>
+              <label class="field">
+                <span>Confirm password</span>
+                <input type="password" name="confirm_password" minlength="8" placeholder="Repeat" />
+              </label>
+            </div>
+          </div>
+          <div class="auth-row">
+            <button id="back-login-btn" class="link-btn" type="button">← Back to Sign In</button>
+            <button id="forgot-submit-btn" class="btn btn-forest" type="submit">Request Token</button>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <!-- BUSINESS SETUP WIZARD -->
+  <div id="wizard-screen" class="wizard-shell hidden">
+    <div class="wizard-card">
+      <div class="wizard-head">
+        <div class="brand-lockup">
+          <span class="brand-mark">
+            <svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="11" fill="#0E2F26"/><path d="M9 18v0M13.5 13v10M18 9v18M22.5 13v10M27 18v0" stroke="#C9F158" stroke-width="2.8" stroke-linecap="round"/></svg>
+          </span>
+          <div>
+            <div class="brand-name">Set up your business</div>
+            <div class="brand-tag">Tailored modules, zero clutter</div>
+          </div>
+        </div>
+        <div class="wizard-progress">
+          <span class="wiz-step-dot active" data-step-dot="1">1</span>
+          <span class="wiz-line"></span>
+          <span class="wiz-step-dot" data-step-dot="2">2</span>
+          <span class="wiz-line"></span>
+          <span class="wiz-step-dot" data-step-dot="3">3</span>
+        </div>
+      </div>
+
+      <form id="wizard-form">
+        <!-- Step 1 -->
+        <section class="wiz-step" data-wiz-step="1">
+          <h2>Tell us about your business</h2>
+          <p class="muted">We'll customize your dashboard so you only see the modules you actually use.</p>
+          <div class="wiz-type-grid" id="wiz-type-grid"></div>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>Business name</span>
+              <input type="text" name="name" required />
+            </label>
+            <label class="field">
+              <span>Currency</span>
+              <select name="currency">
+                <option value="INR">INR — Indian Rupee (₹)</option>
+                <option value="USD">USD — US Dollar ($)</option>
+                <option value="EUR">EUR — Euro (€)</option>
+                <option value="GBP">GBP — British Pound (£)</option>
+                <option value="AED">AED — Dirham</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>Preferred voice language</span>
+              <select name="preferred_language">
+                <option value="en-IN">English (India)</option>
+                <option value="hi-IN">Hindi (India)</option>
+                <option value="en-US">English (US)</option>
+                <option value="en-GB">English (UK)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Business address (optional)</span>
+              <input type="text" name="address" placeholder="Shop number, street, city" />
+            </label>
+          </div>
+        </section>
+
+        <!-- Step 2 -->
+        <section class="wiz-step hidden" data-wiz-step="2">
+          <h2>Add your products or services</h2>
+          <p class="muted">Pick quick starters or add your own items. You can always update by voice later.</p>
+          <div id="wiz-products-list" class="wiz-items-list"></div>
+          <button id="wiz-add-product-btn" class="btn btn-outline btn-sm" type="button">+ Add Product / Service</button>
+        </section>
+
+        <!-- Step 3 -->
+        <section class="wiz-step hidden" data-wiz-step="3">
+          <h2>Regular customers (optional)</h2>
+          <p class="muted">Add a few regular customers to track credit balances or daily supply right away.</p>
+          <div id="wiz-customers-list" class="wiz-items-list"></div>
+          <button id="wiz-add-customer-btn" class="btn btn-outline btn-sm" type="button">+ Add Customer</button>
+        </section>
+
+        <div class="wizard-foot">
+          <button id="wiz-prev-btn" class="btn btn-outline hidden" type="button">← Back</button>
+          <div class="spacer"></div>
+          <button id="wiz-next-btn" class="btn btn-forest btn-lg" type="button">Continue →</button>
+          <button id="wiz-finish-btn" class="btn btn-coral btn-lg hidden" type="submit">Launch Dashboard</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-lockup light">
+          <span class="brand-mark">
+            <svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="11" fill="#C9F158"/><path d="M9 18v0M13.5 13v10M18 9v18M22.5 13v10M27 18v0" stroke="#0E2F26" stroke-width="2.8" stroke-linecap="round"/></svg>
+          </span>
+          <div>
+            <div class="brand-name">WorkFlow Voice</div>
+            <div class="brand-tag">Your Business. Just Speak.</div>
+          </div>
+        </div>
+        <button id="mobile-close-sidebar" class="icon-btn light mobile-only" aria-label="Close navigation">✕</button>
+      </div>
+
+      <!-- Business Switcher -->
+      <div class="biz-switcher">
+        <label class="biz-switcher-label" for="business-select">Active Business</label>
+        <div class="biz-select-row">
+          <select id="business-select" aria-label="Select business"></select>
+          <button id="add-business-btn" class="icon-btn lime-tint" title="Add another business" type="button">+</button>
+        </div>
+        <div id="biz-type-badge" class="biz-type-badge"></div>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Main navigation"></nav>
+
+      <div class="sidebar-foot">
+        <div id="voice-provider-badge" class="provider-pill">
+          <span class="pulse-dot lime"></span>
+          <span>Voice Ready</span>
+        </div>
+        <button id="open-voice-settings-btn" class="sidebar-mini-btn" type="button">Voqalize &amp; Backups</button>
+        <div class="user-card">
+          <div id="user-avatar" class="avatar">A</div>
+          <div class="user-meta">
+            <div id="user-name" class="user-name">User</div>
+            <div id="user-email" class="user-email">email</div>
+          </div>
+          <button id="logout-btn" class="icon-btn light" title="Sign out" type="button">⎋</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="icon-btn mobile-only" aria-label="Open menu">☰</button>
+          <div>
+            <h1 id="page-title" class="page-title">Dashboard</h1>
+            <p id="page-subtitle" class="page-subtitle">Your live business pulse</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="conn-status-pill" class="conn-pill online" title="Connection status">
+            <span class="conn-dot"></span><span id="conn-status-text">Online</span>
+          </span>
+          <button id="topbar-mic-toggle" class="mic-toggle-btn off" type="button" aria-pressed="false" title="Turn continuous voice listening ON/OFF">
+            <span class="mic-dot"></span><span id="topbar-mic-label">Mic Off</span>
+          </button>
+          <button id="quick-sale-btn" class="btn btn-coral btn-sm" type="button">+ Quick Entry</button>
+        </div>
+      </header>
+
+      <main id="view-root" class="view-root"></main>
+    </div>
+
+    <!-- PERSISTENT VOICE ASSISTANT DOCK & EXPANDABLE STAGE -->
+    <div id="voice-dock" class="voice-dock" data-state="idle">
+      <div id="voice-panel" class="voice-panel hidden" role="dialog" aria-label="Voice Assistant">
+        <div class="voice-panel-head">
+          <div>
+            <div class="voice-panel-title">WorkFlow Assistant</div>
+            <div id="voice-state-label" class="voice-state-label">Mic Off · Tap once for continuous mode</div>
+          </div>
+          <div class="voice-panel-head-actions">
+            <span id="voice-lang-badge" class="lang-active-badge">AUTO</span>
+            <button id="voice-tts-toggle" class="icon-btn light" title="Toggle spoken replies" type="button">🔊</button>
+            <button id="voice-minimize-btn" class="icon-btn light" title="Minimize" type="button">—</button>
+          </div>
+        </div>
+
+        <div class="voice-controls-bar">
+          <div class="lang-pills" role="group" aria-label="Voice language">
+            <button type="button" class="lang-pill active" data-vlang="auto">Auto</button>
+            <button type="button" class="lang-pill" data-vlang="en">EN</button>
+            <button type="button" class="lang-pill" data-vlang="hi">हिन्दी</button>
+            <button type="button" class="lang-pill" data-vlang="hinglish">Hinglish</button>
+          </div>
+          <button id="voice-power-btn" class="voice-power-btn" type="button">Mic ON</button>
+        </div>
+
+        <div class="voice-stage">
+          <canvas id="voice-waveform" width="380" height="72"></canvas>
+          <button id="voice-big-mic" class="voice-big-mic" type="button" aria-label="Toggle continuous listening">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          </button>
+          <div id="voice-live-caption" class="voice-live-caption">Tap once to speak in Hindi, English or Hinglish</div>
+        </div>
+
+        <div id="voice-error-banner" class="voice-error-banner hidden"></div>
+
+        <div id="voice-messages" class="voice-messages"></div>
+
+        <div id="voice-suggestions" class="voice-suggestions"></div>
+
+        <form id="voice-text-form" class="voice-text-form">
+          <input id="voice-text-input" type="text" placeholder="Speak or type a command…" autocomplete="off" />
+          <button class="btn btn-lime btn-sm" type="submit">Send</button>
+        </form>
+      </div>
+
+      <button id="voice-fab" class="voice-fab" type="button" aria-label="Open Voice Assistant">
+        <span class="voice-fab-ring"></span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+        <span class="voice-fab-label">Just Speak</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- GENERIC MODAL -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-box" class="modal-box">
+      <div class="modal-head">
+        <h3 id="modal-title">Modal</h3>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Dedicated speaker playback element for Voqalize WebRTC remote audio -->
+  <audio id="voqalize-remote-audio" autoplay playsinline hidden></audio>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/charts.js"></script>
+  <script src="/js/voice.js"></script>
+  <script type="module" src="/js/voqalize-rtc.js"></script>
+  <script src="/js/views.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

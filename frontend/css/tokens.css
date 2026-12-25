@@ -1,0 +1,52 @@
+:root {
+  /* Core Palette — Deep Forest, Warm Ivory, Vivid Coral, Lime & Charcoal */
+  --forest-950: #09211B;
+  --forest-900: #0E2F26;
+  --forest-800: #164236;
+  --forest-700: #1F5747;
+  --forest-100: #DCE8E2;
+  --forest-50:  #ECF3EF;
+
+  --ivory-50:  #FFFDF8;
+  --ivory-100: #F7F3EA;
+  --ivory-200: #EFE9DC;
+  --ivory-300: #E2D9C6;
+
+  --coral-500: #F05A3E;
+  --coral-400: #FF7357;
+  --coral-100: #FDE5DE;
+
+  --lime-400: #C9F158;
+  --lime-500: #B2DC3F;
+  --lime-100: #F0FAD0;
+
+  --charcoal-900: #1D2421;
+  --charcoal-700: #3D4742;
+  --charcoal-500: #66716B;
+  --charcoal-300: #A1ABA5;
+
+  --danger: #D13A3A;
+  --danger-bg: #FDEAEA;
+  --warning: #C97A10;
+  --warning-bg: #FDF1DC;
+  --success: #1D7A4C;
+  --success-bg: #E2F5EB;
+
+  /* Typography */
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  /* Radii & Shadows */
+  --r-sm: 10px;
+  --r-md: 16px;
+  --r-lg: 24px;
+  --r-xl: 32px;
+  --r-pill: 999px;
+
+  --shadow-soft: 0 8px 30px rgba(14, 47, 38, 0.06);
+  --shadow-card: 0 14px 40px rgba(14, 47, 38, 0.08);
+  --shadow-float: 0 24px 60px rgba(9, 33, 27, 0.28);
+
+  --sidebar-w: 278px;
+}
