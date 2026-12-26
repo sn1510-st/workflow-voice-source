@@ -100,6 +100,26 @@ def compact_tool_trace(tool_name: str, result: Dict[str, Any]) -> Dict[str, Any]
             trace["items"] = compact_items
     if tool_name == "switch_language" and result.get("language"):
         trace["language"] = str(result["language"])
+    if tool_name == "navigate_to_section" and result.get("navigate"):
+        trace["navigate"] = str(result["navigate"])
+    if isinstance(result.get("task"), dict):
+        t = result["task"]
+        if t.get("id") is not None:
+            trace["task_id"] = int(t["id"])
+        if t.get("title"):
+            trace["title"] = str(t["title"])[:60]
+        if t.get("status"):
+            trace["task_status"] = str(t["status"])
+    if isinstance(result.get("booking"), dict):
+        b = result["booking"]
+        if b.get("id") is not None:
+            trace["booking_id"] = int(b["id"])
+        if b.get("service_name"):
+            trace["service_name"] = str(b["service_name"])[:60]
+        if b.get("scheduled_date"):
+            trace["scheduled_date"] = str(b["scheduled_date"])
+    if tool_name in {"list_tasks", "list_bookings", "list_dairy_supplies", "get_expiring_batches"} and "count" in result:
+        trace["count"] = int(result["count"])
     if result.get("requires_confirmation") and isinstance(result.get("confirmation_action"), dict):
         ca = result["confirmation_action"]
         trace["action"] = str(ca.get("action") or "")
@@ -154,6 +174,12 @@ def format_tool_trace_tag(traces: List[Dict[str, Any]]) -> str:
             kv.append(f"err={tr['error']}")
         if tr.get("tx_id") is not None:
             kv.append(f"tx={tr['tx_id']}")
+        if tr.get("task_id") is not None:
+            kv.append(f"task={tr['task_id']}")
+        if tr.get("booking_id") is not None:
+            kv.append(f"booking={tr['booking_id']}")
+        if tr.get("navigate"):
+            kv.append(f"nav={tr['navigate']}")
         if "phone_saved" in tr:
             kv.append(f"phone_saved={bool(tr['phone_saved'])}")
         parts.append(f"{tool}({', '.join(kv)})")
@@ -381,6 +407,30 @@ def synthesize_tool_round_reply(traces: List[Dict[str, Any]], lang: str, fallbac
             hinglish="Kai matching transactions mile hain. Aap kaunsi date, customer ya amount wala transaction correct karna chahte hain?",
         )
 
+    if status == "needs_info" and tr.get("error") == "ambiguous_task":
+        return localized(
+            lang,
+            en="Multiple matching tasks were found. Which task title or ID did you mean?",
+            hi="कई मिलते-जुलते टास्क मिले हैं। आप किस टास्क का नाम या नंबर कह रहे हैं?",
+            hinglish="Kai matching tasks mile hain. Aap kaunse task ka title ya ID keh rahe hain?",
+        )
+
+    if status == "needs_info" and tr.get("error") in {"missing_task", "missing_product", "no_fields"}:
+        return localized(
+            lang,
+            en="I need one more detail to finish that. Could you specify which item and value you want?",
+            hi="यह पूरा करने के लिए एक और जानकारी चाहिए। कृपया बताएं किस आइटम और क्या मान रखना है?",
+            hinglish="Ye complete karne ke liye ek aur detail chahiye. Kripya batayein kaunse item aur kya value rakhni hai?",
+        )
+
+    if tr.get("error") == "feature_disabled":
+        return localized(
+            lang,
+            en="That feature is not enabled for this business type.",
+            hi="यह सुविधा इस बिज़नेस प्रकार के लिए उपलब्ध नहीं है।",
+            hinglish="Ye feature is business type ke liye enabled nahi hai.",
+        )
+
     if status == "confirm_required" and tool == "request_delete_product":
         pname = tr.get("product_name") or "product"
         stk = f"{float(tr.get('stock_qty') or 0):g} {tr.get('unit', '')}".strip()
@@ -399,6 +449,55 @@ def synthesize_tool_round_reply(traces: List[Dict[str, Any]], lang: str, fallbac
             hi=f"लेनदेन #{tid} में बदलाव करने से पहले कृपया पुष्टि करें।",
             hinglish=f"Transaction #{tid} update karne se pehle please confirm karein.",
         )
+
+    if status == "confirm_required" and tool == "request_update_product":
+        pname = tr.get("product_name") or "product"
+        return localized(
+            lang,
+            en=f"Please confirm before updating {pname}.",
+            hi=f"{pname} में बदलाव करने से पहले कृपया पुष्टि करें।",
+            hinglish=f"{pname} update karne se pehle please confirm karein.",
+        )
+
+    if tool == "navigate_to_section" and status == "ok" and tr.get("navigate"):
+        sec = tr["navigate"]
+        return localized(
+            lang,
+            en=f"Opening {sec}.",
+            hi=f"{sec} खोल रहा हूँ।",
+            hinglish=f"{sec} khol raha hoon.",
+        )
+
+    if status == "committed" and tool in {"create_task", "complete_task", "reopen_task"}:
+        title = tr.get("title") or "task"
+        if tool == "create_task":
+            return localized(lang, en=f"Added task: {title}.", hi=f"टास्क जोड़ दिया गया: {title}।", hinglish=f"Task add ho gaya: {title}.")
+        if tool == "complete_task":
+            return localized(lang, en=f"Marked task complete: {title}.", hi=f"टास्क पूरा कर दिया गया: {title}।", hinglish=f"Task complete mark kar diya: {title}.")
+        return localized(lang, en=f"Reopened task: {title}.", hi=f"टास्क दोबारा खोल दिया गया: {title}।", hinglish=f"Task reopen kar diya: {title}.")
+
+    if status == "committed" and tool == "create_booking":
+        svc = tr.get("service_name") or "service"
+        dt = tr.get("scheduled_date") or ""
+        return localized(lang, en=f"Booked {svc} for {dt}.", hi=f"{dt} के लिए {svc} बुक हो गई है।", hinglish=f"{dt} ke liye {svc} book ho gayi.")
+
+    if tool == "list_tasks" and status == "ok":
+        cnt = int(tr.get("count") or 0)
+        return localized(lang, en=f"You have {cnt} tasks.", hi=f"आपके {cnt} टास्क हैं।", hinglish=f"Aapke {cnt} tasks hain.")
+
+    if tool == "list_bookings" and status == "ok":
+        cnt = int(tr.get("count") or 0)
+        return localized(lang, en=f"You have {cnt} service bookings.", hi=f"आपकी {cnt} सर्विस बुकिंग हैं।", hinglish=f"Aapki {cnt} service bookings hain.")
+
+    if tool == "list_dairy_supplies" and status == "ok":
+        cnt = int(tr.get("count") or 0)
+        return localized(lang, en=f"There are {cnt} dairy supply entries for this month.", hi=f"इस महीने {cnt} डेयरी सप्लाई दर्ज हैं।", hinglish=f"Is mahine {cnt} dairy supply entries hain.")
+
+    if tool == "get_expiring_batches" and status == "ok":
+        cnt = int(tr.get("count") or 0)
+        if cnt == 0:
+            return localized(lang, en="No batches are expiring soon.", hi="अभी कोई बैच जल्द एक्सपायर नहीं हो रहा है।", hinglish="Abhi koi batch jaldi expire nahi ho raha hai.")
+        return localized(lang, en=f"{cnt} batches are approaching expiry.", hi=f"{cnt} बैच एक्सपायर होने वाले हैं।", hinglish=f"{cnt} batches expire hone wale hain.")
 
     if tool == "get_today_summary" and status == "ok":
         sales = format_money(float(tr.get("today_sales") or 0), sym)

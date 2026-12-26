@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend.auth.dependencies import get_current_user, require_business_access
@@ -17,6 +19,7 @@ from backend.services.business_config import (
 from backend.services.transactions import write_audit_log
 
 router = APIRouter(prefix="/api/businesses", tags=["businesses"])
+logger = logging.getLogger("workflow_voice.businesses")
 
 
 @router.get("/catalog")
@@ -183,5 +186,6 @@ def trigger_backup(biz: dict = Depends(require_business_access)):
     try:
         info = create_database_backup(label=f"biz{biz['id']}")
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Backup failed: {exc}")
+        logger.warning("Database backup failed (type=%s)", exc.__class__.__name__)
+        raise HTTPException(status_code=500, detail="Backup failed. Please check server logs.")
     return {"ok": True, "backup": info}

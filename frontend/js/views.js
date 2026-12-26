@@ -161,10 +161,14 @@ WFV.views = {
   },
 
   renderSales(root, items) {
+    const features = (WFV.state.activeBusiness && WFV.state.activeBusiness.module_config && WFV.state.activeBusiness.module_config.features) || {};
+    const chips = ['all', 'sale', 'payment', 'expense'];
+    if (features.inventory) chips.push('purchase', 'inventory_adjust');
+    if (features.dairy_supply) chips.push('dairy_supply');
     root.innerHTML = `
       <div class="toolbar-row">
         <div class="filter-chips">
-          ${['all', 'sale', 'payment', 'purchase', 'expense', 'dairy_supply', 'inventory_adjust']
+          ${chips
             .map((t) => `<button class="chip-btn ${(WFV.state.txFilter || 'all') === t ? 'active' : ''}" data-tx-filter="${t}" type="button">${t.replace('_', ' ')}</button>`)
             .join('')}
         </div>
@@ -341,7 +345,7 @@ WFV.views = {
     root.querySelector('#log-supply-btn').addEventListener('click', () => WFV.app.openDairySupplyModal());
   },
 
-  renderBookings(root, items) {
+  renderBookings(root, items, tasks = null, taskError = '') {
     const sym = this.sym();
     root.innerHTML = `
       <div class="toolbar-row">
@@ -359,8 +363,145 @@ WFV.views = {
             <td><span class="pill pill-lime">${WFV.esc(b.status)}</span></td>
           </tr>`).join('')}</tbody>
         </table></div>` : '<div class="empty-state"><div class="empty-icon">📅</div><h4>No bookings scheduled</h4><p>Create your first client booking to get started.</p></div>'}
-      </div>`;
+      </div>
+      <div id="embedded-tasks-root" style="margin-top:18px;"></div>`;
     root.querySelector('#add-booking-btn').addEventListener('click', () => WFV.app.openBookingModal());
+    if (Array.isArray(tasks) || taskError) {
+      this.renderTasks(root.querySelector('#embedded-tasks-root'), tasks || [], { embedded: true, error: taskError });
+    }
+  },
+
+  renderTasks(root, items, opts = {}) {
+    if (!root) return;
+    const filter = WFV.state.tasksFilter || 'all';
+    const allItems = Array.isArray(items) ? items : [];
+    const pendingItems = allItems.filter((t) => t.status === 'pending');
+    const completedItems = allItems.filter((t) => t.status === 'completed');
+    const visible = filter === 'pending' ? pendingItems : filter === 'completed' ? completedItems : allItems;
+
+    root.innerHTML = `
+      <div class="toolbar-row" style="flex-wrap:wrap;gap:10px;">
+        <div class="filter-chips">
+          ${[
+            ['all', `All (${allItems.length})`],
+            ['pending', `Pending (${pendingItems.length})`],
+            ['completed', `Completed (${completedItems.length})`],
+          ].map(([k, lbl]) => `<button class="chip-btn ${filter === k ? 'active' : ''}" data-task-filter="${k}" type="button">${WFV.esc(lbl)}</button>`).join('')}
+        </div>
+        <button id="refresh-tasks-btn" class="btn btn-outline btn-sm" type="button">↻ Refresh</button>
+      </div>
+      <div class="panel ivory" style="margin-bottom:14px;">
+        <div class="panel-head"><h3>${opts.embedded ? 'Tasks' : 'Add Task'}</h3><span class="pill pill-forest">${pendingItems.length} pending</span></div>
+        <form id="create-task-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">
+          <label class="field" style="flex:2;min-width:190px;margin:0;">
+            <span>Task Title</span>
+            <input type="text" name="title" maxlength="200" required placeholder="e.g. Call supplier about Friday delivery" />
+          </label>
+          <label class="field" style="flex:2;min-width:190px;margin:0;">
+            <span>Description (optional)</span>
+            <input type="text" name="description" maxlength="1000" placeholder="Optional details" />
+          </label>
+          <button id="create-task-submit" class="btn btn-coral btn-sm" type="submit" style="height:40px;">+ Add Task</button>
+        </form>
+        <div id="tasks-form-error" class="form-error hidden" style="margin-top:8px;"></div>
+      </div>
+      <div class="panel ivory">
+        ${opts.error ? `<div class="form-error" style="margin-bottom:10px;">${WFV.esc(opts.error)}</div>` : ''}
+        ${visible.length ? `<div class="table-wrap"><table class="ledger">
+          <thead><tr><th>Task</th><th>Status</th><th>Updated</th><th style="text-align:right;">Action</th></tr></thead>
+          <tbody>
+            ${visible.map((t) => `<tr>
+              <td>
+                <div style="font-weight:700;${t.status === 'completed' ? 'text-decoration:line-through;opacity:0.68;' : ''}">${WFV.esc(t.title)}</div>
+                ${t.description ? `<div class="muted" style="font-size:12px;">${WFV.esc(t.description)}</div>` : ''}
+              </td>
+              <td><span class="pill ${t.status === 'completed' ? 'pill-success' : 'pill-warn'}">${WFV.esc(t.status)}</span></td>
+              <td class="mono muted" style="font-size:12px;">${WFV.esc(WFV.shortDate(t.completed_at || t.updated_at || t.created_at))}</td>
+              <td style="text-align:right;">
+                ${t.status === 'pending'
+                  ? `<button class="btn btn-lime btn-sm" data-task-complete="${t.id}" type="button">Mark Done</button>`
+                  : `<button class="btn btn-outline btn-sm" data-task-reopen="${t.id}" type="button">Reopen</button>`}
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>` : `<div class="empty-state"><div class="empty-icon">✓</div><h4>No ${filter === 'all' ? '' : WFV.esc(filter) + ' '}tasks yet</h4><p>Add a task above or say "Create a task to call my supplier".</p></div>`}
+      </div>`;
+
+    const refreshCurrent = async () => {
+      if (opts.embedded) {
+        await WFV.app.switchView('bookings', true);
+      } else {
+        await WFV.app.switchView('tasks', true);
+      }
+    };
+
+    root.querySelectorAll('[data-task-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        WFV.state.tasksFilter = btn.getAttribute('data-task-filter');
+        this.renderTasks(root, allItems, opts);
+      });
+    });
+
+    root.querySelector('#refresh-tasks-btn').addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      await refreshCurrent();
+    });
+
+    const form = root.querySelector('#create-task-form');
+    const errEl = root.querySelector('#tasks-form-error');
+    const submitBtn = root.querySelector('#create-task-submit');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errEl.classList.add('hidden');
+      const title = (form.title.value || '').trim();
+      const description = (form.description.value || '').trim();
+      if (!title) {
+        errEl.textContent = 'Please enter a task title.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        await WFV.api.post(`/api/businesses/${WFV.state.activeBusiness.id}/tasks`, { title, description });
+        WFV.toast('Task added.');
+        await refreshCurrent();
+      } catch (err) {
+        errEl.textContent = err.message || 'Could not create task.';
+        errEl.classList.remove('hidden');
+        WFV.toast(err.message || 'Could not create task.', 'error');
+        submitBtn.disabled = false;
+      }
+    });
+
+    root.querySelectorAll('[data-task-complete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tid = Number(btn.getAttribute('data-task-complete'));
+        btn.disabled = true;
+        try {
+          await WFV.api.post(`/api/businesses/${WFV.state.activeBusiness.id}/tasks/${tid}/complete`);
+          WFV.toast('Task marked completed.');
+          await refreshCurrent();
+        } catch (err) {
+          WFV.toast(err.message || 'Could not complete task.', 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-task-reopen]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tid = Number(btn.getAttribute('data-task-reopen'));
+        btn.disabled = true;
+        try {
+          await WFV.api.post(`/api/businesses/${WFV.state.activeBusiness.id}/tasks/${tid}/reopen`);
+          WFV.toast('Task reopened.');
+          await refreshCurrent();
+        } catch (err) {
+          WFV.toast(err.message || 'Could not reopen task.', 'error');
+          btn.disabled = false;
+        }
+      });
+    });
   },
 
   renderReorder(root, items) {

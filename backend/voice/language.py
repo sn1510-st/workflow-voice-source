@@ -36,6 +36,11 @@ HINGLISH_MARKERS = {
     "grahak", "maal", "aakhiri", "radd", "mera", "mere", "meri", "tera", "apna", "se",
     "ko", "ka", "ki", "ke", "par", "pe", "wala", "wali", "wale", "chahiye", "milega",
     "bhej", "bhejo", "nikalo", "saman", "saaman", "dukaan", "bill banao",
+    "haan", "nahi", "nahin", "theek", "thik", "accha", "achha", "kya", "kaise", "kaisa",
+    "kaisi", "kab", "kahan", "abhi", "phir", "batana", "dikhana", "likho", "badlo", "badal",
+    "hatao", "daalo", "jodna", "karna", "karni", "kaam", "rakho", "sahi", "galat",
+    "pehle", "baad", "sirf", "dobara", "zyada", "jyada", "sab", "kuch", "aur",
+    "rehne", "rahne", "chhod", "bhai", "yaar", "dijiye", "dena", "lena", "rakh",
 }
 
 HINDI_NUMBER_WORDS: List[Tuple[str, float]] = [
@@ -138,11 +143,12 @@ def detect_language(text: str, current_lang: Optional[str] = None) -> str:
         return "hinglish"
 
     # Short numeric, currency/unit, or confirmation replies preserve active conversation language
-    if len(tokens) <= 2 and current_lang in {"hi", "hinglish", "en"}:
+    if len(tokens) <= 3 and current_lang in {"hi", "hinglish", "en"}:
         if any(w in lower for w in [
             "yes", "no", "ok", "okay", "cash", "credit", "upi", "card", "bank", "cancel",
             "confirm", "rupee", "rupees", "rs", "inr", "kg", "kgs", "bag", "bags", "pack",
             "packs", "packet", "packets", "box", "boxes", "litre", "liter", "unit", "units",
+            "more", "please", "thanks", "nope", "sure", "done", "proceed",
         ]):
             return current_lang
 

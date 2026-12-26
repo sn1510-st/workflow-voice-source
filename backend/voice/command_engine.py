@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from backend.database.connection import atomic_transaction, db_session
 from backend.services.analytics import get_dashboard_summary
-from backend.services.business_config import format_money
+from backend.services.business_config import format_money, has_business_feature
 from backend.services.transactions import (
     TransactionError,
     generate_reorder_list,
@@ -204,6 +204,7 @@ def process_voice_command(
 ) -> Dict[str, Any]:
     """Parse and execute Hindi, English, or Hinglish commands with context & atomic DB commits."""
     business_id = business["id"]
+    biz_type = str(business.get("business_type") or "other")
     sym = business.get("currency_symbol", "₹")
     session = _get_or_create_session(business_id, user_id, session_id)
     sid = session["id"]
@@ -282,6 +283,16 @@ def process_voice_command(
     if confirmed and confirmation_action:
         act = confirmation_action.get("action")
         if act == "delete_product":
+            if not has_business_feature(biz_type, "inventory"):
+                return reply(
+                    localized(
+                        lang,
+                        en="Inventory management is disabled for this business type.",
+                        hi="इस बिज़नेस प्रकार के लिए इन्वेंटरी प्रबंधन बंद है।",
+                        hinglish="Is business type ke liye inventory management disabled hai.",
+                    ),
+                    intent="delete_product", status="error", clear_pending=True,
+                )
             pid = confirmation_action.get("product_id")
             pname = confirmation_action.get("product_name", "product")
             with atomic_transaction() as conn:
@@ -593,6 +604,16 @@ def process_voice_command(
 
     # --- 6B. Archive / Delete Product (explicit confirmation gate, soft-archive only) ---
     if (re.search(r"\b(delete|remove|archive)\b", lower) or any(w in clean_text for w in ["हटाओ", "डिलीट", "आर्काइव", "हटा दो"])) and matched_product and not matched_customer:
+        if not has_business_feature(biz_type, "inventory"):
+            return reply(
+                localized(
+                    lang,
+                    en="Inventory management is disabled for this business type.",
+                    hi="इस बिज़नेस प्रकार के लिए इन्वेंटरी प्रबंधन बंद है।",
+                    hinglish="Is business type ke liye inventory management disabled hai.",
+                ),
+                intent="delete_product", status="error",
+            )
         stk = float(matched_product.get("stock_qty") or 0)
         unit = matched_product.get("unit") or "unit"
         return reply(
@@ -614,6 +635,16 @@ def process_voice_command(
 
     # --- 7. Add Product by Voice ---
     if re.search(r"\b(add product|new product|create product|naya product)\b", lower) or "नया प्रोडक्ट" in clean_text:
+        if not has_business_feature(biz_type, "inventory"):
+            return reply(
+                localized(
+                    lang,
+                    en="Adding products is disabled for this business type.",
+                    hi="इस बिज़नेस प्रकार के लिए नए प्रोडक्ट जोड़ना बंद है।",
+                    hinglish="Is business type ke liye naye product add karna disabled hai.",
+                ),
+                intent="add_product", status="error",
+            )
         m_name = re.search(r"(?:product|प्रोडक्ट)\s+([a-zA-Z\u0900-\u097F0-9\s]+?)(?:\s+price|\s+stock|\s+₹|\s+rs|\s+कीमत|$)", norm_text, re.I)
         pname = m_name.group(1).strip() if m_name else ""
         if not pname:
@@ -798,7 +829,20 @@ def process_voice_command(
 
     # --- 15. Reorder List ---
     if re.search(r"\b(reorder|restock list|order list|prepare.*order)\b", lower) or "रीऑर्डर" in clean_text:
-        items = generate_reorder_list(business_id, user_id, source="voice")
+        if not (has_business_feature(biz_type, "inventory") and has_business_feature(biz_type, "reordering")):
+            return reply(
+                localized(
+                    lang,
+                    en="Reordering is disabled for this business type.",
+                    hi="इस बिज़नेस प्रकार के लिए रीऑर्डर सूची बंद है।",
+                    hinglish="Is business type ke liye reorder list disabled hai.",
+                ),
+                intent="reorder_list", status="error",
+            )
+        try:
+            items = generate_reorder_list(business_id, user_id, source="voice")
+        except TransactionError as exc:
+            return reply(exc.message, intent="reorder_list", status="error")
         if not items:
             return reply(localized(lang, en="All stocked items look healthy. No reorder needed.", hi="सभी सामान पर्याप्त स्टॉक में हैं। रीऑर्डर की ज़रूरत नहीं है।", hinglish="Sab stock healthy hai. Abhi reorder ki zaroorat nahi."), intent="reorder_list", navigate="reorder")
         est = sum(float(i["estimated_cost"] or 0) for i in items)
@@ -907,6 +951,16 @@ def process_voice_command(
         re.search(r"\b(add|restock|stock up|jod do|add karo)\b", lower)
         and re.search(r"\b(inventory|stock|box|boxes|kg|pack|bags?|bottles?|units?|litres?|liters?|cartons?|sacks?)\b", expanded)
     ) or any(p in clean_text for p in ["स्टॉक में जोड़", "जोड़ दो", "स्टॉक बढ़ा"]):
+        if not has_business_feature(biz_type, "inventory"):
+            return reply(
+                localized(
+                    lang,
+                    en="Inventory adjustments are disabled for this business type.",
+                    hi="इस बिज़नेस प्रकार के लिए स्टॉक जोड़ना बंद है।",
+                    hinglish="Is business type ke liye inventory adjust karna disabled hai.",
+                ),
+                intent="inventory_add", status="error",
+            )
         qty, unit = _extract_qty_unit(clean_text)
         if not qty or qty <= 0:
             return reply(

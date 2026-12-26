@@ -24,6 +24,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.database.connection import atomic_transaction, db_session
 from backend.services.analytics import get_dashboard_summary
+from backend.services.business_config import get_business_module_config, has_business_feature
+from backend.services.tasks import (
+    complete_task as complete_task_service,
+    create_task as create_task_service,
+    list_tasks as list_tasks_service,
+    reopen_task as reopen_task_service,
+)
 from backend.services.transactions import (
     TransactionError,
     correct_transaction,
@@ -165,6 +172,66 @@ class ListArgs(_StrictModel):
     limit: int = Field(default=20, ge=1, le=50)
 
 
+class CreateTaskArgs(_StrictModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(default="", max_length=1000)
+
+
+class ListTasksArgs(_StrictModel):
+    status: Optional[Literal["pending", "completed"]] = None
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class TaskLookupArgs(_StrictModel):
+    task_id: Optional[int] = Field(default=None, gt=0)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+
+class CreateBookingArgs(_StrictModel):
+    client_name: str = Field(..., min_length=1, max_length=120)
+    service_name: str = Field(..., min_length=1, max_length=140)
+    scheduled_date: str = Field(..., min_length=10, max_length=10, description="YYYY-MM-DD")
+    scheduled_time: str = Field(default="10:00", max_length=20)
+    amount: float = Field(default=0, ge=0)
+    notes: str = Field(default="", max_length=400)
+
+
+class ListBookingsArgs(_StrictModel):
+    status: Optional[Literal["scheduled", "in_progress", "completed", "invoiced", "cancelled"]] = None
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class RecordDairySupplyArgs(_StrictModel):
+    customer_name: str = Field(..., min_length=1, max_length=120)
+    quantity: float = Field(..., gt=0, le=10000)
+    product_name: Optional[str] = Field(default=None, max_length=120)
+    supply_date: Optional[str] = Field(default=None, min_length=10, max_length=10, description="YYYY-MM-DD")
+
+
+class ListDairySuppliesArgs(_StrictModel):
+    month: Optional[str] = Field(default=None, min_length=7, max_length=7, description="YYYY-MM")
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class UpdateProductArgs(_StrictModel):
+    product_id: Optional[int] = Field(default=None, gt=0)
+    product_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    unit_price: Optional[float] = Field(default=None, ge=0)
+    cost_price: Optional[float] = Field(default=None, ge=0)
+    reorder_level: Optional[float] = Field(default=None, ge=0)
+
+
+class ExpiringBatchesArgs(_StrictModel):
+    days_ahead: int = Field(default=90, ge=1, le=365)
+
+
+class NavigateArgs(_StrictModel):
+    section: Literal[
+        "overview", "sales", "inventory", "customers", "dairy",
+        "bookings", "reorder", "reports", "activity", "settings", "back",
+    ]
+
+
 # ---------------- SAFE ENTITY RESOLUTION HELPERS ----------------
 
 def _match_by_alias(conn, table: Literal["products", "customers"], business_id: int, raw_name: str) -> Optional[Dict[str, Any]]:
@@ -216,9 +283,17 @@ def _strip_product_fields(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _strip_schema_titles(obj: Any) -> Any:
-    """Remove redundant Pydantic-generated 'title' keys to cut per-turn token overhead."""
+    """Remove redundant Pydantic metadata 'title' keys without dropping actual property names."""
     if isinstance(obj, dict):
-        return {k: _strip_schema_titles(v) for k, v in obj.items() if k != "title"}
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if k == "title":
+                continue
+            if k == "properties" and isinstance(v, dict):
+                out[k] = {prop_name: _strip_schema_titles(prop_schema) for prop_name, prop_schema in v.items()}
+            else:
+                out[k] = _strip_schema_titles(v)
+        return out
     if isinstance(obj, list):
         return [_strip_schema_titles(item) for item in obj]
     return obj
@@ -284,6 +359,17 @@ class BusinessToolRegistry:
                 ToolSpec("request_logout", "Request confirmation to log out the current user.", EmptyArgs, self._request_logout, requires_confirmation=True),
                 ToolSpec("switch_language", "Switch conversation language between Hindi (hi), English (en), or Hinglish.", SwitchLanguageArgs, self._switch_language),
                 ToolSpec("end_voice_session", "End the active voice session cleanly when requested by the user.", EmptyArgs, self._end_voice_session),
+                ToolSpec("create_task", "Create a new persistent business task or to-do reminder.", CreateTaskArgs, self._create_task),
+                ToolSpec("list_tasks", "List business tasks, optionally filtered by status ('pending' or 'completed').", ListTasksArgs, self._list_tasks),
+                ToolSpec("complete_task", "Mark an existing business task as completed by task_id or title.", TaskLookupArgs, self._complete_task),
+                ToolSpec("reopen_task", "Reopen a completed business task back to pending by task_id or title.", TaskLookupArgs, self._reopen_task),
+                ToolSpec("create_booking", "Create a service booking (only for businesses with service_bookings enabled).", CreateBookingArgs, self._create_booking),
+                ToolSpec("list_bookings", "List service bookings (only for businesses with service_bookings enabled).", ListBookingsArgs, self._list_bookings),
+                ToolSpec("record_dairy_supply", "Atomically log a daily dairy supply delivery (only for dairy businesses).", RecordDairySupplyArgs, self._record_dairy_supply),
+                ToolSpec("list_dairy_supplies", "List monthly dairy supply logs and customer totals (only for dairy businesses).", ListDairySuppliesArgs, self._list_dairy_supplies),
+                ToolSpec("request_update_product", "Request confirmation to update an existing product's unit_price, cost_price, or reorder_level (NEVER updates directly).", UpdateProductArgs, self._request_update_product, requires_confirmation=True),
+                ToolSpec("get_expiring_batches", "List pharmacy batches approaching expiry within days_ahead (only when batch_expiry is enabled).", ExpiringBatchesArgs, self._get_expiring_batches),
+                ToolSpec("navigate_to_section", "Navigate the app UI to an allowed business section, settings, or back.", NavigateArgs, self._navigate_to_section),
             )
         }
 
@@ -333,10 +419,22 @@ class BusinessToolRegistry:
         except Exception:
             return {"ok": False, "error": "internal_error", "message": "Tool execution failed safely."}
 
+    def _feature_disabled(self, biz: Dict[str, Any], feature: str, action_label: str) -> Optional[Dict[str, Any]]:
+        biz_type = str(biz.get("business_type") or "other")
+        if not has_business_feature(biz_type, feature):
+            return {
+                "ok": False,
+                "error": "feature_disabled",
+                "feature": feature,
+                "business_type": biz_type,
+                "message": f"Feature '{feature}' is disabled for {biz_type} businesses; {action_label} is not allowed.",
+            }
+        return None
+
     def execute_confirmed_action(self, ctx: ToolContext, confirmation_action: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a previously requested sensitive action ONLY after explicit user confirmation."""
         try:
-            verify_business_ownership(ctx.user_id, ctx.business_id)
+            biz = verify_business_ownership(ctx.user_id, ctx.business_id)
         except VoiceTicketError:
             return {"ok": False, "error": "unauthorized", "message": "Business access denied."}
 
@@ -369,6 +467,9 @@ class BusinessToolRegistry:
             return {"ok": True, "status": "committed", "action": "delete_customer", "customer_name": row["name"], "refresh_dashboard": True}
 
         if action == "delete_product":
+            blocked = self._feature_disabled(biz, "inventory", "archiving products")
+            if blocked:
+                return blocked
             pid = confirmation_action.get("product_id")
             if not isinstance(pid, int):
                 return {"ok": False, "error": "invalid_confirmation", "message": "Invalid product reference."}
@@ -441,6 +542,56 @@ class BusinessToolRegistry:
                 "before": confirmation_action.get("before") or updated.get("before") or {},
                 "after": confirmation_action.get("after") or updated.get("after") or {},
                 "refresh_dashboard": not is_dup,
+            }
+
+        if action == "update_product":
+            blocked = self._feature_disabled(biz, "inventory", "updating products")
+            if blocked:
+                return blocked
+            pid = confirmation_action.get("product_id")
+            changes = confirmation_action.get("changes")
+            if not isinstance(pid, int) or not isinstance(changes, dict) or not changes:
+                return {"ok": False, "error": "invalid_confirmation", "message": "Invalid product update reference."}
+            allowed_fields = {"unit_price", "cost_price", "reorder_level"}
+            filtered = {k: float(v) for k, v in changes.items() if k in allowed_fields and v is not None}
+            if not filtered or any(v < 0 for v in filtered.values()):
+                return {"ok": False, "error": "invalid_arguments", "message": "Product price and reorder values must be non-negative."}
+            with atomic_transaction() as conn:
+                existing = conn.execute(
+                    "SELECT * FROM products WHERE id = ? AND business_id = ? AND is_active = 1",
+                    (pid, ctx.business_id),
+                ).fetchone()
+                if not existing:
+                    return {"ok": False, "error": "not_found", "message": "Product not found or already archived."}
+                set_sql = ", ".join(f"{k} = ?" for k in filtered.keys())
+                conn.execute(
+                    f"UPDATE products SET {set_sql}, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ? AND business_id = ?",
+                    list(filtered.values()) + [pid, ctx.business_id],
+                )
+                after = dict(conn.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone())
+                before_vals = {k: round(float(existing[k] or 0), 2) for k in filtered.keys()}
+                after_vals = {k: round(float(after[k] or 0), 2) for k in filtered.keys()}
+                write_audit_log(
+                    conn,
+                    business_id=ctx.business_id,
+                    user_id=ctx.user_id,
+                    entity_type="product",
+                    entity_id=pid,
+                    action="update_product",
+                    summary=f"Updated {existing['name']} via confirmed action",
+                    before=before_vals,
+                    after=after_vals,
+                    source=ctx.source,
+                )
+            return {
+                "ok": True,
+                "status": "committed",
+                "action": "update_product",
+                "product_id": pid,
+                "product_name": existing["name"],
+                "before": before_vals,
+                "after": after_vals,
+                "refresh_dashboard": True,
             }
 
         if action == "logout":
@@ -666,6 +817,9 @@ class BusinessToolRegistry:
         }
 
     def _record_purchase(self, ctx: ToolContext, biz: Dict[str, Any], args: RecordPurchaseArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "inventory", "recording inventory purchases")
+        if blocked:
+            return blocked
         with db_session() as conn:
             prod = _match_by_alias(conn, "products", biz["id"], args.product_name) if args.product_name else None
         if args.product_name and not prod:
@@ -694,6 +848,9 @@ class BusinessToolRegistry:
         }
 
     def _adjust_inventory(self, ctx: ToolContext, biz: Dict[str, Any], args: AdjustInventoryArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "inventory", "adjusting inventory")
+        if blocked:
+            return blocked
         with db_session() as conn:
             prod = _match_by_alias(conn, "products", biz["id"], args.product_name)
         if not prod:
@@ -726,6 +883,9 @@ class BusinessToolRegistry:
         }
 
     def _add_product(self, ctx: ToolContext, biz: Dict[str, Any], args: AddProductArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "inventory", "creating products")
+        if blocked:
+            return blocked
         cost = args.cost_price if args.cost_price is not None else round(args.unit_price * 0.8, 2)
         with atomic_transaction() as conn:
             existing = conn.execute(
@@ -841,6 +1001,11 @@ class BusinessToolRegistry:
         }
 
     def _prepare_reorder_list(self, ctx: ToolContext, biz: Dict[str, Any], args: EmptyArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "inventory", "generating a reorder list") or self._feature_disabled(
+            biz, "reordering", "generating a reorder list"
+        )
+        if blocked:
+            return blocked
         items = generate_reorder_list(biz["id"], ctx.user_id, source=ctx.source)
         est = round(sum(float(i.get("estimated_cost") or 0) for i in items), 2)
         trimmed = [
@@ -1034,6 +1199,9 @@ class BusinessToolRegistry:
         }
 
     def _request_delete_product(self, ctx: ToolContext, biz: Dict[str, Any], args: DeleteProductArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "inventory", "archiving products")
+        if blocked:
+            return blocked
         if args.product_id is None and not (args.product_name and args.product_name.strip()):
             return {"ok": False, "status": "needs_info", "error": "missing_product", "message": "Please specify which product you want to archive."}
         with db_session() as conn:
@@ -1104,6 +1272,354 @@ class BusinessToolRegistry:
 
     def _end_voice_session(self, ctx: ToolContext, biz: Dict[str, Any], args: EmptyArgs) -> Dict[str, Any]:
         return {"ok": True, "control_action": "stop_listening"}
+
+    # ---------------- PHASE B2 TOOLS: TASKS, BOOKINGS, DAIRY, BATCHES, NAV ----------------
+
+    def _resolve_task(self, business_id: int, args: TaskLookupArgs, *, target_status: Optional[str] = None) -> tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        if args.task_id is None and not (args.title and args.title.strip()):
+            return None, {
+                "ok": False,
+                "status": "needs_info",
+                "error": "missing_task",
+                "message": "Please specify which task (by title or ID).",
+            }
+        tasks = list_tasks_service(business_id, status=target_status, limit=100)
+        if args.task_id is not None:
+            for t in tasks:
+                if int(t["id"]) == int(args.task_id):
+                    return t, None
+            all_tasks = list_tasks_service(business_id, limit=200)
+            for t in all_tasks:
+                if int(t["id"]) == int(args.task_id):
+                    return t, None
+            return None, {"ok": False, "error": "task_not_found", "message": f"Task #{args.task_id} was not found in this business."}
+
+        needle = normalize_devanagari(args.title or "").lower().strip()
+        exact = [t for t in tasks if (t.get("title") or "").lower().strip() == needle]
+        matches = exact if exact else [t for t in tasks if needle in (t.get("title") or "").lower()]
+        if not matches:
+            return None, {"ok": False, "error": "task_not_found", "message": f"No matching task found for '{args.title}'."}
+        if len(matches) > 1:
+            return None, {
+                "ok": False,
+                "status": "needs_info",
+                "error": "ambiguous_task",
+                "message": "Multiple tasks match. Ask the user to clarify which task to update.",
+                "candidates": [{"id": m["id"], "title": m["title"], "status": m["status"]} for m in matches[:5]],
+            }
+        return matches[0], None
+
+    def _create_task(self, ctx: ToolContext, biz: Dict[str, Any], args: CreateTaskArgs) -> Dict[str, Any]:
+        task = create_task_service(
+            business_id=biz["id"],
+            user_id=ctx.user_id,
+            title=args.title,
+            description=args.description,
+            source=ctx.source,
+        )
+        return {
+            "ok": True,
+            "status": "committed",
+            "task": {
+                "id": task["id"],
+                "title": task["title"],
+                "status": task["status"],
+                "description": task.get("description") or "",
+            },
+            "refresh_dashboard": True,
+        }
+
+    def _list_tasks(self, ctx: ToolContext, biz: Dict[str, Any], args: ListTasksArgs) -> Dict[str, Any]:
+        items = list_tasks_service(biz["id"], status=args.status, limit=args.limit)
+        trimmed = [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "status": t["status"],
+                "description": t.get("description") or "",
+            }
+            for t in items
+        ]
+        return {"ok": True, "count": len(trimmed), "items": trimmed}
+
+    def _complete_task(self, ctx: ToolContext, biz: Dict[str, Any], args: TaskLookupArgs) -> Dict[str, Any]:
+        task, err = self._resolve_task(biz["id"], args, target_status="pending")
+        if err:
+            return err
+        assert task is not None
+        if task["status"] == "completed":
+            return {
+                "ok": True,
+                "status": "already_recorded",
+                "task": {"id": task["id"], "title": task["title"], "status": "completed"},
+                "message": f"Task '{task['title']}' is already marked completed.",
+            }
+        updated = complete_task_service(business_id=biz["id"], user_id=ctx.user_id, task_id=task["id"], source=ctx.source)
+        return {
+            "ok": True,
+            "status": "committed",
+            "task": {"id": updated["id"], "title": updated["title"], "status": updated["status"]},
+            "refresh_dashboard": True,
+        }
+
+    def _reopen_task(self, ctx: ToolContext, biz: Dict[str, Any], args: TaskLookupArgs) -> Dict[str, Any]:
+        task, err = self._resolve_task(biz["id"], args, target_status="completed")
+        if err:
+            return err
+        assert task is not None
+        if task["status"] == "pending":
+            return {
+                "ok": True,
+                "status": "already_recorded",
+                "task": {"id": task["id"], "title": task["title"], "status": "pending"},
+                "message": f"Task '{task['title']}' is already pending.",
+            }
+        updated = reopen_task_service(business_id=biz["id"], user_id=ctx.user_id, task_id=task["id"], source=ctx.source)
+        return {
+            "ok": True,
+            "status": "committed",
+            "task": {"id": updated["id"], "title": updated["title"], "status": updated["status"]},
+            "refresh_dashboard": True,
+        }
+
+    def _create_booking(self, ctx: ToolContext, biz: Dict[str, Any], args: CreateBookingArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "service_bookings", "creating service bookings")
+        if blocked:
+            return blocked
+        try:
+            date.fromisoformat(args.scheduled_date)
+        except ValueError:
+            return {"ok": False, "error": "invalid_date", "message": "scheduled_date must be in YYYY-MM-DD format."}
+        with atomic_transaction() as conn:
+            cust = _match_by_alias(conn, "customers", biz["id"], args.client_name)
+            cid = cust["id"] if cust else None
+            cname = cust["name"] if cust else args.client_name.strip()
+            cur = conn.execute(
+                """
+                INSERT INTO service_bookings (business_id, customer_id, client_name, service_name, scheduled_date, scheduled_time, amount, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    biz["id"], cid, cname, args.service_name.strip(),
+                    args.scheduled_date, args.scheduled_time.strip() or "10:00",
+                    args.amount, args.notes.strip(),
+                ),
+            )
+            bid = cur.lastrowid
+            write_audit_log(
+                conn,
+                business_id=biz["id"],
+                user_id=ctx.user_id,
+                entity_type="booking",
+                entity_id=bid,
+                action="create_booking",
+                summary=f"Booked {args.service_name.strip()} for {cname} on {args.scheduled_date}",
+                source=ctx.source,
+            )
+        return {
+            "ok": True,
+            "status": "committed",
+            "booking": {
+                "id": bid,
+                "client_name": cname,
+                "service_name": args.service_name.strip(),
+                "scheduled_date": args.scheduled_date,
+                "scheduled_time": args.scheduled_time.strip() or "10:00",
+                "amount": round(float(args.amount), 2),
+                "status": "scheduled",
+            },
+            "refresh_dashboard": True,
+        }
+
+    def _list_bookings(self, ctx: ToolContext, biz: Dict[str, Any], args: ListBookingsArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "service_bookings", "listing service bookings")
+        if blocked:
+            return blocked
+        with db_session() as conn:
+            if args.status:
+                rows = conn.execute(
+                    """
+                    SELECT id, client_name, service_name, scheduled_date, scheduled_time, amount, status
+                    FROM service_bookings
+                    WHERE business_id = ? AND status = ?
+                    ORDER BY scheduled_date DESC, id DESC LIMIT ?
+                    """,
+                    (biz["id"], args.status, args.limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, client_name, service_name, scheduled_date, scheduled_time, amount, status
+                    FROM service_bookings
+                    WHERE business_id = ?
+                    ORDER BY scheduled_date DESC, id DESC LIMIT ?
+                    """,
+                    (biz["id"], args.limit),
+                ).fetchall()
+        items = [dict(r) for r in rows]
+        return {"ok": True, "count": len(items), "items": items}
+
+    def _record_dairy_supply(self, ctx: ToolContext, biz: Dict[str, Any], args: RecordDairySupplyArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "dairy_supply", "recording dairy supplies")
+        if blocked:
+            return blocked
+        if args.supply_date:
+            try:
+                date.fromisoformat(args.supply_date)
+            except ValueError:
+                return {"ok": False, "error": "invalid_date", "message": "supply_date must be in YYYY-MM-DD format."}
+        with db_session() as conn:
+            cust = _match_by_alias(conn, "customers", biz["id"], args.customer_name)
+            prod = _match_by_alias(conn, "products", biz["id"], args.product_name) if args.product_name else None
+        if not cust:
+            return {"ok": False, "error": "customer_not_found", "message": f"Customer '{args.customer_name}' was not found in this business."}
+        if args.product_name and not prod:
+            return {"ok": False, "error": "product_not_found", "message": f"Product '{args.product_name}' was not found in this business."}
+        tx = record_transaction(
+            business_id=biz["id"],
+            user_id=ctx.user_id,
+            tx_type="dairy_supply",
+            customer_id=cust["id"],
+            product_id=prod["id"] if prod else None,
+            product_name=prod["name"] if prod else (cust.get("daily_supply_item") or "Milk"),
+            quantity=args.quantity,
+            tx_date=args.supply_date,
+            payment_method="monthly_bill",
+            source=ctx.source,
+            idempotency_key=ctx.idempotency_key,
+        )
+        is_dup = bool(tx.get("deduplicated"))
+        return {
+            "ok": True,
+            "status": "already_recorded" if is_dup else "committed",
+            "deduplicated": is_dup,
+            "currency_symbol": biz.get("currency_symbol", "₹"),
+            "transaction": _strip_tx_fields(tx),
+            "refresh_dashboard": not is_dup,
+        }
+
+    def _list_dairy_supplies(self, ctx: ToolContext, biz: Dict[str, Any], args: ListDairySuppliesArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "dairy_supply", "listing dairy supplies")
+        if blocked:
+            return blocked
+        target_month = args.month or date.today().strftime("%Y-%m")
+        with db_session() as conn:
+            logs = conn.execute(
+                """
+                SELECT ds.id, c.name AS customer_name, ds.product_name, ds.quantity, ds.unit, ds.total_amount, ds.supply_date, ds.status
+                FROM dairy_supplies ds
+                JOIN customers c ON c.id = ds.customer_id
+                WHERE ds.business_id = ? AND ds.billing_month = ? AND ds.status != 'skipped'
+                ORDER BY ds.supply_date DESC, ds.id DESC LIMIT ?
+                """,
+                (biz["id"], target_month, args.limit),
+            ).fetchall()
+        items = [dict(r) for r in logs]
+        total_qty = round(sum(float(i.get("quantity") or 0) for i in items), 2)
+        total_amt = round(sum(float(i.get("total_amount") or 0) for i in items), 2)
+        return {"ok": True, "month": target_month, "count": len(items), "total_qty": total_qty, "total_amount": total_amt, "items": items}
+
+    def _request_update_product(self, ctx: ToolContext, biz: Dict[str, Any], args: UpdateProductArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "inventory", "updating products")
+        if blocked:
+            return blocked
+        if args.unit_price is None and args.cost_price is None and args.reorder_level is None:
+            return {
+                "ok": False,
+                "status": "needs_info",
+                "error": "no_fields",
+                "message": "Please specify the new unit_price, cost_price, or reorder_level to update.",
+            }
+        if args.product_id is None and not (args.product_name and args.product_name.strip()):
+            return {
+                "ok": False,
+                "status": "needs_info",
+                "error": "missing_product",
+                "message": "Please specify which product you want to update.",
+            }
+        with db_session() as conn:
+            if args.product_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM products WHERE id = ? AND business_id = ? AND is_active = 1",
+                    (args.product_id, biz["id"]),
+                ).fetchone()
+                prod = dict(row) if row else None
+            else:
+                prod = _match_by_alias(conn, "products", biz["id"], args.product_name or "")
+            if not prod:
+                return {"ok": False, "error": "product_not_found", "message": "Product was not found in this business."}
+
+        changes: Dict[str, float] = {}
+        before: Dict[str, float] = {}
+        after: Dict[str, float] = {}
+        for field in ("unit_price", "cost_price", "reorder_level"):
+            new_val = getattr(args, field)
+            if new_val is not None:
+                changes[field] = round(float(new_val), 2)
+                before[field] = round(float(prod.get(field) or 0), 2)
+                after[field] = round(float(new_val), 2)
+
+        return {
+            "ok": True,
+            "status": "confirm_required",
+            "requires_confirmation": True,
+            "currency_symbol": biz.get("currency_symbol", "₹"),
+            "product_name": prod["name"],
+            "before": before,
+            "after": after,
+            "confirmation_action": {
+                "action": "update_product",
+                "product_id": int(prod["id"]),
+                "product_name": prod["name"],
+                "changes": changes,
+                "before": before,
+                "after": after,
+                "label": f"Update {prod['name']}",
+            },
+        }
+
+    def _get_expiring_batches(self, ctx: ToolContext, biz: Dict[str, Any], args: ExpiringBatchesArgs) -> Dict[str, Any]:
+        blocked = self._feature_disabled(biz, "batch_expiry", "checking expiring batches")
+        if blocked:
+            return blocked
+        today = date.today()
+        cutoff = (today + timedelta(days=args.days_ahead)).isoformat()
+        with db_session() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, batch_number, expiry_date, stock_qty, unit
+                FROM products
+                WHERE business_id = ? AND is_active = 1 AND expiry_date != '' AND expiry_date <= ?
+                ORDER BY expiry_date ASC LIMIT 25
+                """,
+                (biz["id"], cutoff),
+            ).fetchall()
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                days_left = (date.fromisoformat(d["expiry_date"]) - today).days
+            except ValueError:
+                days_left = None
+            d["days_remaining"] = days_left
+            items.append(d)
+        return {"ok": True, "days_ahead": args.days_ahead, "count": len(items), "items": items}
+
+    def _navigate_to_section(self, ctx: ToolContext, biz: Dict[str, Any], args: NavigateArgs) -> Dict[str, Any]:
+        section = args.section
+        if section in {"settings", "back"}:
+            return {"ok": True, "status": "ok", "navigate": section}
+        cfg = get_business_module_config(str(biz.get("business_type") or "other"))
+        allowed_nav = {item["id"] for item in (cfg.get("nav") or [])}
+        if section not in allowed_nav:
+            return {
+                "ok": False,
+                "error": "feature_disabled",
+                "feature": section,
+                "business_type": str(biz.get("business_type") or "other"),
+                "message": f"Section '{section}' is not available for {biz.get('business_type', 'this')} businesses.",
+            }
+        return {"ok": True, "status": "ok", "navigate": section}
 
 
 tool_registry = BusinessToolRegistry()

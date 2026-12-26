@@ -65,7 +65,7 @@ BUSINESS_MODULES: Dict[str, Dict[str, Any]] = {
         "features": {
             "inventory": True,
             "credit_balances": True,
-            "reordering": True,
+            "reordering": False,
             "dairy_supply": True,
             "batch_expiry": False,
             "service_bookings": False,
@@ -93,13 +93,14 @@ BUSINESS_MODULES: Dict[str, Dict[str, Any]] = {
             {"id": "overview", "label": "Dashboard", "icon": "grid"},
             {"id": "sales", "label": "Sales & Bills", "icon": "receipt"},
             {"id": "inventory", "label": "Medicine & Batches", "icon": "box"},
+            {"id": "customers", "label": "Patient Accounts", "icon": "users"},
             {"id": "reorder", "label": "Reorder List", "icon": "refresh"},
             {"id": "reports", "label": "Reports", "icon": "chart"},
             {"id": "activity", "label": "Audit Trail", "icon": "history"},
         ],
         "features": {
             "inventory": True,
-            "credit_balances": False,
+            "credit_balances": True,
             "reordering": True,
             "dairy_supply": False,
             "batch_expiry": True,
@@ -247,6 +248,16 @@ BUSINESS_MODULES: Dict[str, Dict[str, Any]] = {
 
 def get_business_module_config(business_type: str) -> Dict[str, Any]:
     return BUSINESS_MODULES.get(business_type, BUSINESS_MODULES["other"])
+
+
+def get_business_features(business_type: str) -> Dict[str, bool]:
+    cfg = get_business_module_config(business_type)
+    raw = cfg.get("features") or {}
+    return {k: bool(v) for k, v in raw.items()}
+
+
+def has_business_feature(business_type: str, feature: str) -> bool:
+    return get_business_features(business_type).get(feature, False)
 
 
 def get_currency_symbol(currency: str) -> str:

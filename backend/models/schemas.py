@@ -181,3 +181,14 @@ class VoiceCommandRequest(BaseModel):
 
 class DeleteConfirmRequest(BaseModel):
     confirm: bool = Field(..., description="Must be explicitly true to authorize deletion.")
+
+
+class TaskCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(default="", max_length=1000)
+
+
+class TaskUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    status: Optional[Literal["pending", "completed"]] = None

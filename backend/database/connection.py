@@ -58,8 +58,43 @@ def atomic_transaction(conn: sqlite3.Connection | None = None) -> Iterator[sqlit
             active.close()
 
 
+def _run_migrations(conn: sqlite3.Connection) -> None:
+    """Apply additive, idempotent schema migrations without dropping or resetting existing data."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            business_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed')),
+            completed_at TEXT,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+        )
+        """
+    )
+    existing_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+    }
+    additive_cols = {
+        "description": "TEXT DEFAULT ''",
+        "status": "TEXT NOT NULL DEFAULT 'pending'",
+        "completed_at": "TEXT",
+        "created_at": "TEXT NOT NULL DEFAULT ''",
+        "updated_at": "TEXT NOT NULL DEFAULT ''",
+    }
+    for col, ddl in additive_cols.items():
+        if col not in existing_cols:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_business_status ON tasks(business_id, status)")
+
+
 def init_db() -> None:
-    """Create tables and indexes idempotently."""
+    """Create tables and indexes idempotently and apply additive migrations."""
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with db_session() as conn:
         conn.executescript(schema_sql)
+        _run_migrations(conn)

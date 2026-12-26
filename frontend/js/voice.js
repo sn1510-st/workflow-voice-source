@@ -10,6 +10,10 @@ WFV.voice = {
   sessionId: null,
   ttsEnabled: true,
   recognition: null,
+  recStarting: false,
+  recActive: false,
+  startWatchdog: null,
+  consecutiveErrors: 0,
   restartTimer: null,
   audioCtx: null,
   analyser: null,
@@ -107,6 +111,57 @@ WFV.voice = {
     });
 
     this.startWaveLoop();
+  },
+
+  _isMobileBrowser() {
+    const ua = String((navigator && navigator.userAgent) || '');
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  },
+
+  _clearStartWatchdog() {
+    if (this.startWatchdog) {
+      clearTimeout(this.startWatchdog);
+      this.startWatchdog = null;
+    }
+  },
+
+  _stopOnError(msg) {
+    this._clearStartWatchdog();
+    this.recStarting = false;
+    this.recActive = false;
+    this.continuousMode = false;
+    this.manualStop = true;
+    this._pauseRecognitionTemporarily();
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+    }
+    this.setState('idle');
+    this.showError(msg);
+  },
+
+  _isSecureVoiceContext() {
+    if (window.isSecureContext === true) return true;
+    const host = String((window.location && window.location.hostname) || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  },
+
+  _cancelSpeechOutput() {
+    if ('speechSynthesis' in window) {
+      try { speechSynthesis.cancel(); } catch {}
+    }
+  },
+
+  resetSessionContext() {
+    this._cancelSpeechOutput();
+    this.sessionId = null;
+    this.pendingRetryCommand = null;
+    this.consecutiveErrors = 0;
+    this.rtcErrorMessage = '';
+    this.showError('');
+    if (this.messagesEl) this.messagesEl.innerHTML = '';
+    if (this.caption) this.caption.textContent = 'Microphone off · Tap once to start';
+    if (this.langBadge && this.preferredLang === 'auto') this.langBadge.textContent = 'AUTO';
   },
 
   setConnectionStatus(mode) {
@@ -452,10 +507,10 @@ WFV.voice = {
       if (res.refresh_dashboard) {
         await WFV.app.refreshActiveData();
       }
-      if (res.navigate === '__back__') {
+      if (res.navigate === '__back__' || res.navigate === 'back') {
         WFV.app.goBackView();
-      } else if (res.navigate && WFV.state.currentView !== res.navigate) {
-        WFV.app.switchView(res.navigate);
+      } else if (res.navigate) {
+        WFV.app.navigateFromVoice(res.navigate);
       }
 
       if (this.ttsEnabled) {
@@ -535,9 +590,16 @@ WFV.voice = {
   },
 
   async startContinuousMode() {
+    if (this.rtcConnecting) return;
     this.showError('');
     this.rtcErrorMessage = '';
     this.manualStop = false;
+
+    if (!this._isSecureVoiceContext()) {
+      this.setState('idle');
+      this.showError('Live microphone access requires HTTPS (or localhost). Please open WorkFlow Voice over HTTPS or type commands below.');
+      return;
+    }
 
     const biz = WFV.state.activeBusiness;
     const canTryVoqalize = Boolean(
@@ -624,6 +686,10 @@ WFV.voice = {
         onBotTranscript: (text) => {
           this.caption.textContent = text;
           this.appendBubble('assistant', text);
+          // Refresh active view from real backend DB after Cortex replies so voice mutations appear immediately.
+          if (WFV.state.activeBusiness && WFV.app && typeof WFV.app.refreshActiveData === 'function') {
+            Promise.resolve(WFV.app.refreshActiveData()).catch(() => {});
+          }
         },
         onLocalAudioLevel: (lvl) => {
           this.rtcAudioLevel = Math.max(0, Math.min(1, lvl));
@@ -645,6 +711,11 @@ WFV.voice = {
         },
       });
       this.rtcConnecting = false;
+      if (this.manualStop) {
+        await window.WFV.voqalizeRTC.disconnect();
+        this.activeTransport = 'local';
+        return false;
+      }
       this.continuousMode = true;
       this._syncMicControls();
       return true;
@@ -665,6 +736,7 @@ WFV.voice = {
 
   async _startWebSpeechFallback() {
     this.activeTransport = 'local';
+    this.consecutiveErrors = 0;
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       this.showError('Live continuous speech recognition is unavailable in this browser. Please use Chrome or Edge, or type commands below.');
@@ -672,21 +744,25 @@ WFV.voice = {
       return;
     }
 
-    // Request real microphone stream ONCE for live Web Audio waveform + permission verification
-    try {
-      if (!this.micStream && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        const src = this.audioCtx.createMediaStreamSource(this.micStream);
-        this.analyser = this.audioCtx.createAnalyser();
-        this.analyser.fftSize = 64;
-        src.connect(this.analyser);
+    // On desktop browsers, request a mic stream for the live Web Audio waveform + permission check.
+    // On mobile browsers (especially Android Chrome), calling getUserMedia before SpeechRecognition
+    // can lock the mic hardware and prevent transcripts from arriving, so let SpeechRecognition own it.
+    if (!this._isMobileBrowser()) {
+      try {
+        if (!this.micStream && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const src = this.audioCtx.createMediaStreamSource(this.micStream);
+          this.analyser = this.audioCtx.createAnalyser();
+          this.analyser.fftSize = 64;
+          src.connect(this.analyser);
+        }
+      } catch {
+        this.continuousMode = false;
+        this.setState('idle');
+        this.showError('Microphone permission denied. Allow microphone access in your browser to enable continuous voice mode.');
+        return;
       }
-    } catch {
-      this.continuousMode = false;
-      this.setState('idle');
-      this.showError('Microphone permission denied. Allow microphone access in your browser to enable continuous voice mode.');
-      return;
     }
 
     this.continuousMode = true;
@@ -698,59 +774,115 @@ WFV.voice = {
     if (!this.continuousMode || this.manualStop || this.state === 'speaking' || this.state === 'processing') {
       return;
     }
+    // Prevent duplicate overlapping recognition sessions
+    if (this.recStarting || this.recActive) {
+      return;
+    }
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) return;
+    if (!SpeechRec) {
+      this._stopOnError('Speech recognition is not supported in this browser. Please type commands below.');
+      return;
+    }
 
     this._pauseRecognitionTemporarily();
     const rec = new SpeechRec();
+    const locale = this._recognitionLocale();
     this.recognition = rec;
-    rec.lang = this._recognitionLocale();
+    this.recStarting = true;
+    this.recActive = false;
+    rec.lang = locale;
     rec.interimResults = true;
-    rec.continuous = false; // We restart cleanly after each utterance so we never echo TTS
+    rec.continuous = false; // Restart cleanly after each utterance so we never echo TTS
     rec.maxAlternatives = 1;
 
     let finalText = '';
+    let interimText = '';
     let hadFatalError = false;
+    let errorCode = '';
+
+    // Watchdog: if the browser never fires onstart within 5s (common on locked Android mics), stop cleanly
+    this._clearStartWatchdog();
+    this.startWatchdog = setTimeout(() => {
+      if (this.recognition === rec && this.recStarting && !this.recActive && !this.manualStop) {
+        this._stopOnError('Speech recognition did not start on this device. Check microphone permission and try again, or type below.');
+      }
+    }, 5000);
 
     rec.onstart = () => {
+      if (this.recognition !== rec) return;
+      this._clearStartWatchdog();
+      this.recStarting = false;
+      this.recActive = true;
+      this.consecutiveErrors = 0;
       this.setState('listening');
-      this.caption.textContent = this._recognitionLocale() === 'hi-IN'
+      this.caption.textContent = locale === 'hi-IN'
         ? 'सुन रही हूँ… हिन्दी, English या Hinglish में बोलें'
         : 'Listening continuously… speak a command';
     };
 
     rec.onresult = (event) => {
-      let interim = '';
+      if (this.recognition !== rec) return;
+      interimText = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        const piece = event.results[i][0].transcript;
-        if (event.results[i].isFinal) finalText += piece;
-        else interim += piece;
+        const result = event.results[i];
+        const piece = (result && result[0] && result[0].transcript) || '';
+        if (result && result.isFinal) finalText += piece;
+        else interimText += piece;
       }
-      this.caption.textContent = (finalText || interim || 'Listening…').trim();
+      const liveText = (finalText || interimText || 'Listening…').trim();
+      this.caption.textContent = liveText;
     };
 
     rec.onerror = (event) => {
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      if (this.recognition !== rec) return;
+      this._clearStartWatchdog();
+      this.recStarting = false;
+      errorCode = String((event && event.error) || 'unknown');
+      if (errorCode === 'not-allowed' || errorCode === 'service-not-allowed') {
         hadFatalError = true;
-        this.stopContinuousMode(false);
-        this.showError('Microphone access was revoked or blocked. Continuous listening stopped.');
-      } else if (event.error === 'audio-capture') {
+        this._stopOnError('Microphone access was blocked or denied. Allow microphone access in browser settings and tap Mic ON to retry.');
+      } else if (errorCode === 'audio-capture') {
         hadFatalError = true;
-        this.stopContinuousMode(false);
-        this.showError('No working microphone was detected. Continuous listening stopped.');
-      } else if (event.error === 'network') {
+        this._stopOnError('No working microphone was detected on this device. Check your mic or type a command below.');
+      } else if (errorCode === 'language-not-supported') {
+        hadFatalError = true;
+        this._stopOnError(`Speech language "${locale}" is not supported on this device. Try switching language or typing below.`);
+      } else if (errorCode === 'network') {
+        this.consecutiveErrors += 1;
         this.setConnectionStatus('reconnecting');
-        // Do not overwrite an active Voqalize WebRTC diagnostic message
-        if (!this.rtcErrorMessage) {
+        if (this.consecutiveErrors >= 3) {
+          hadFatalError = true;
+          this._stopOnError('Speech recognition network error persisted. Please check your connection or type commands below.');
+        } else if (!this.rtcErrorMessage) {
           this.showError('Speech recognition network hiccup — reconnecting automatically…');
+        }
+      } else if (errorCode === 'no-speech' || errorCode === 'aborted') {
+        if (this._isMobileBrowser()) {
+          this.consecutiveErrors += 1;
+          if (errorCode === 'no-speech' && this.consecutiveErrors >= 3) {
+            hadFatalError = true;
+            this._stopOnError('No speech was detected. Tap the microphone to try again, or type a command below.');
+          }
+        }
+      } else {
+        this.consecutiveErrors += 1;
+        if (this.consecutiveErrors >= 3) {
+          hadFatalError = true;
+          this._stopOnError(`Speech recognition error (${errorCode}). Tap the microphone to try again, or type below.`);
         }
       }
     };
 
     rec.onend = () => {
+      if (this.recognition !== rec) return;
+      this._clearStartWatchdog();
       this.recognition = null;
-      if (finalText.trim()) {
-        const spoken = finalText.trim();
+      this.recStarting = false;
+      this.recActive = false;
+
+      const spoken = (finalText || (this._isMobileBrowser() ? interimText : '')).trim();
+      if (spoken) {
+        this.consecutiveErrors = 0;
         const localCtrl = this._matchLocalControl(spoken);
         if (localCtrl) {
           this._handleLocalControl(localCtrl, spoken);
@@ -758,7 +890,12 @@ WFV.voice = {
         }
         this.sendCommand(spoken, 'voice');
       } else if (this.continuousMode && !this.manualStop && !this.micMuted && !hadFatalError) {
-        this._scheduleRestart(350);
+        // Guard against infinite unexpected-stop restart loops on mobile browsers
+        if (this._isMobileBrowser() && this.consecutiveErrors >= 3) {
+          this._stopOnError('Speech recognition stopped unexpectedly. Tap the microphone to try again, or type below.');
+          return;
+        }
+        this._scheduleRestart(this._isMobileBrowser() ? 450 : 350);
       } else if (!this.continuousMode) {
         this.setState('idle');
       }
@@ -766,21 +903,35 @@ WFV.voice = {
 
     try {
       rec.start();
-    } catch {
-      if (this.continuousMode && !this.manualStop) {
+    } catch (err) {
+      this._clearStartWatchdog();
+      this.recStarting = false;
+      this.recActive = false;
+      this.recognition = null;
+      this.consecutiveErrors += 1;
+      if (this.consecutiveErrors >= 3 || this._isMobileBrowser()) {
+        const detail = err && err.message ? ` (${err.message})` : '';
+        this._stopOnError(`Could not start microphone speech recognition${detail}. Tap the microphone to retry or type below.`);
+      } else if (this.continuousMode && !this.manualStop) {
         this._scheduleRestart(700);
       }
     }
   },
 
   _pauseRecognitionTemporarily() {
+    this._clearStartWatchdog();
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    this.recStarting = false;
+    this.recActive = false;
     if (this.recognition) {
       const old = this.recognition;
       this.recognition = null;
+      old.onstart = null;
+      old.onresult = null;
+      old.onerror = null;
       old.onend = null;
       try { old.stop(); } catch {}
     }
@@ -797,8 +948,12 @@ WFV.voice = {
   },
 
   stopContinuousMode(showNotice = true) {
+    this._clearStartWatchdog();
+    this._cancelSpeechOutput();
     this.manualStop = true;
     this.rtcConnecting = false;
+    this.recStarting = false;
+    this.recActive = false;
     this.continuousMode = false;
     this.micMuted = false;
     this.rtcAudioLevel = 0;
@@ -818,8 +973,14 @@ WFV.voice = {
     this.analyser = null;
     this.setState('idle');
     const badge = document.getElementById('voice-provider-badge');
-    if (badge && this.voqalizeConfig && this.voqalizeConfig.webrtc_connect_ready) {
-      badge.innerHTML = '<span class="pulse-dot lime"></span><span>Voqalize WebRTC Ready</span>';
+    if (badge) {
+      if (this.voqalizeConfig && this.voqalizeConfig.webrtc_connect_ready) {
+        badge.innerHTML = '<span class="pulse-dot lime"></span><span>Voqalize WebRTC Ready</span>';
+      } else if (this.voqalizeConfig && this.voqalizeConfig.embed_enabled && this.voqalizeConfig.publishable_key) {
+        badge.innerHTML = '<span class="pulse-dot lime"></span><span>Voqalize Managed + HI/EN</span>';
+      } else {
+        badge.innerHTML = '<span class="pulse-dot coral"></span><span>Voice Engine · HI / EN</span>';
+      }
     }
     if (showNotice) {
       WFV.toast('Voice listening turned off.');

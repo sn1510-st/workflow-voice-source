@@ -18,6 +18,7 @@ CONFIRMATION_TTL_SECONDS = 300  # 5 minutes
 
 ALLOWED_CONFIRM_ACTIONS = {
     "delete_product",
+    "update_product",
     "delete_customer",
     "correct_transaction",
     "logout",
@@ -25,21 +26,23 @@ ALLOWED_CONFIRM_ACTIONS = {
 
 CONFIRM_WORDS_RE = re.compile(
     r"^\s*(?:"
-    r"yes|yes\s+please|yes\s+confirm|yes\s+go\s+ahead|yes\s+archive\s+it|yes\s+delete\s+it|"
-    r"confirm|confirmed|proceed|go\s+ahead|ok\s+confirm|okay\s+confirm|sure\s+confirm|"
-    r"haan|haan\s+ji|ha\s+ji|ha\s+confirm|haan\s+confirm|haan\s+kar\s+do|ha\s+kar\s+do|"
-    r"archive\s+kar\s+do|delete\s+kar\s+do|"
-    r"हाँ|हां|हाँ\s+जी|हां\s+जी|हाँ\s+कर\s+दो|हां\s+कर\s+दो|"
-    r"पुष्टि|पुष्टि\s+करो|ठीक\s+है\s+पुष्टि"
+    r"yes|yes[,\s]+please|yes[,\s]+confirm|yes[,\s]+go\s+ahead|yes[,\s]+do\s+it|yes[,\s]+archive\s+it|yes[,\s]+delete\s+it|"
+    r"confirm|confirmed|proceed|go\s+ahead|ok[,\s]+confirm|ok[,\s]+proceed|okay[,\s]+confirm|sure[,\s]+confirm|sure[,\s]+go\s+ahead|"
+    r"haan|haan\s+ji|ha\s+ji|ha\s+confirm|haan\s+confirm|haan\s+kar\s+do|haan\s+ji\s+kar\s+do|ha\s+kar\s+do|"
+    r"theek\s+hai\s+kar\s+do|thik\s+hai\s+kar\s+do|archive\s+kar\s+do|delete\s+kar\s+do|"
+    r"हाँ|हां|हाँ\s+जी|हां\s+जी|हाँ\s+कर\s+दो|हां\s+कर\s+दो|हाँ\s+जी\s+कर\s+दो|हां\s+जी\s+कर\s+दो|"
+    r"पुष्टि|पुष्टि\s+करो|ठीक\s+है\s+पुष्टि|ठीक\s+है\s+कर\s+दो"
     r")\s*[.!?।]*\s*$",
     re.I,
 )
 
 DENY_WORDS_RE = re.compile(
     r"^\s*(?:"
-    r"no|no\s+thanks|no\s+thank\s+you|cancel|don't|dont|never\s+mind|nevermind|stop|"
-    r"nahi|nahi\s+ji|cancel\s+karo|mat\s+karo|radd\s+karo|"
-    r"नहीं|नही|रद्द|रद्द\s+करो|मत\s+करो|नहीं\s+रद्द"
+    r"no|nope|leave\s+it|no[,\s]+thanks|no[,\s]+thank\s+you|no[,\s]+cancel|no[,\s]+cancel\s+it|"
+    r"cancel|cancel\s+it|don't|dont|don't\s+do\s+it|dont\s+do\s+it|never\s+mind|nevermind|stop|"
+    r"nahi|nahin|nahi\s+ji|nahi[,\s]+cancel|nahi[,\s]+cancel\s+karo|cancel\s+karo|mat\s+karo|radd\s+karo|"
+    r"rehne\s+do|rahne\s+do|chhod\s+do|"
+    r"नहीं|नही|रद्द|रद्द\s+करो|मत\s+करो|नहीं\s+रद्द|रहने\s+दो|छोड़\s+दो"
     r")\s*[.!?।]*\s*$",
     re.I,
 )
@@ -118,6 +121,10 @@ def validate_pending_confirmation(
 
     # Validate required target ID by action type.
     if action == "delete_product" and not isinstance(pc.get("product_id"), int):
+        return False, "missing_target_id"
+    if action == "update_product" and not (
+        isinstance(pc.get("product_id"), int) and isinstance(pc.get("changes"), dict)
+    ):
         return False, "missing_target_id"
     if action == "delete_customer" and not isinstance(pc.get("customer_id"), int):
         return False, "missing_target_id"

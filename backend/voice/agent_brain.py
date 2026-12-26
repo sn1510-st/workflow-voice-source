@@ -296,17 +296,29 @@ class WorkFlowVoiceBrain(Brain):
 
         # Delegate confirmation/cancellation/expiry/clarification/stale-clearing to shared orchestrator
         # so Cortex and HTTP /voice/command behave identically.
-        result = await self._agent.process_turn(
-            business=verified_biz,
-            user_id=self._user["id"],
-            text=text,
-            session_id=self._voice_session_id,
-            idempotency_key=idempotency_key,
-            confirmed=False,
-            confirmation_action=None,
-            source="voice",
-            preferred_lang="auto",
-        )
+        try:
+            result = await self._agent.process_turn(
+                business=verified_biz,
+                user_id=self._user["id"],
+                text=text,
+                session_id=self._voice_session_id,
+                idempotency_key=idempotency_key,
+                confirmed=False,
+                confirmation_action=None,
+                source="voice",
+                preferred_lang="auto",
+            )
+        except Exception as exc:
+            logger.warning("Unexpected Cortex turn error (type=%s)", exc.__class__.__name__)
+            err_reply = (
+                "क्षमा करें, अभी यह अनुरोध पूरा नहीं हो सका। कृपया दोबारा कोशिश करें।"
+                if _tts_lang_code(self._active_lang) == "hi"
+                else "Sorry, I couldn't process that right now. Please try again."
+            )
+            yield SpeechStart()
+            yield SpeechChunk(err_reply)
+            yield SpeechEnd()
+            return
 
         # Mirror persisted pending confirmation state cleanly in memory
         if result.get("requires_confirmation") and result.get("confirmation_action"):

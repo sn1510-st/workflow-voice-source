@@ -18,7 +18,17 @@ from backend.models.schemas import (
     ProductUpdateRequest,
     ReorderStatusRequest,
     ServiceBookingRequest,
+    TaskCreateRequest,
+    TaskUpdateRequest,
     TransactionRequest,
+)
+from backend.services.business_config import has_business_feature
+from backend.services.tasks import (
+    complete_task as complete_task_service,
+    create_task as create_task_service,
+    list_tasks as list_tasks_service,
+    reopen_task as reopen_task_service,
+    update_task as update_task_service,
 )
 from backend.services.transactions import (
     TransactionError,
@@ -30,6 +40,15 @@ from backend.services.transactions import (
 from backend.services.validation import normalize_phone, redact_phone
 
 router = APIRouter(prefix="/api/businesses/{business_id}", tags=["records"])
+
+
+def _require_feature(biz: dict, feature: str, action_label: str) -> None:
+    biz_type = str(biz.get("business_type") or "other")
+    if not has_business_feature(biz_type, feature):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Feature '{feature}' is disabled for {biz_type} businesses; {action_label} is not allowed.",
+        )
 
 
 # ---------------- PRODUCTS / INVENTORY ----------------
@@ -53,6 +72,7 @@ def create_product(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
+    _require_feature(biz, "inventory", "creating products")
     with atomic_transaction() as conn:
         cur = conn.execute(
             """
@@ -92,6 +112,7 @@ def update_product(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
+    _require_feature(biz, "inventory", "updating products")
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="No fields supplied to update.")
@@ -126,6 +147,7 @@ def delete_product(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
+    _require_feature(biz, "inventory", "archiving products")
     if not confirm:
         raise HTTPException(status_code=400, detail="Explicit confirmation required (?confirm=true) to delete a product.")
     with atomic_transaction() as conn:
@@ -373,6 +395,7 @@ def log_dairy_supply(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
+    _require_feature(biz, "dairy_supply", "recording dairy supplies")
     try:
         tx = record_transaction(
             business_id=biz["id"],
@@ -413,7 +436,19 @@ def create_booking(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
+    _require_feature(biz, "service_bookings", "creating service bookings")
+    try:
+        date.fromisoformat(payload.scheduled_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="scheduled_date must be in YYYY-MM-DD format.")
     with atomic_transaction() as conn:
+        if payload.customer_id is not None:
+            cust = conn.execute(
+                "SELECT id FROM customers WHERE id = ? AND business_id = ? AND is_active = 1",
+                (payload.customer_id, biz["id"]),
+            ).fetchone()
+            if not cust:
+                raise HTTPException(status_code=404, detail="Customer not found in this business.")
         cur = conn.execute(
             """
             INSERT INTO service_bookings (business_id, customer_id, client_name, service_name, scheduled_date, scheduled_time, amount, notes)
@@ -455,7 +490,12 @@ def refresh_reorder(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
-    items = generate_reorder_list(biz["id"], user["id"], source="ui")
+    _require_feature(biz, "inventory", "generating reorder lists")
+    _require_feature(biz, "reordering", "generating reorder lists")
+    try:
+        items = generate_reorder_list(biz["id"], user["id"], source="ui")
+    except TransactionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
     return {"items": items}
 
 
@@ -466,6 +506,8 @@ def update_reorder_status(
     user: dict = Depends(get_current_user),
     biz: dict = Depends(require_business_access),
 ):
+    _require_feature(biz, "inventory", "updating reorder items")
+    _require_feature(biz, "reordering", "updating reorder items")
     with atomic_transaction() as conn:
         row = conn.execute(
             "SELECT * FROM reorder_items WHERE id = ? AND business_id = ?",
@@ -484,3 +526,89 @@ def update_reorder_status(
         )
         updated = dict(conn.execute("SELECT * FROM reorder_items WHERE id = ?", (item_id,)).fetchone())
     return updated
+
+
+# ---------------- TASKS ----------------
+
+@router.get("/tasks")
+def list_tasks(
+    task_status: Optional[str] = Query(default=None, alias="status"),
+    biz: dict = Depends(require_business_access),
+):
+    try:
+        items = list_tasks_service(biz["id"], status=task_status)
+    except TransactionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    return {"items": items}
+
+
+@router.post("/tasks", status_code=status.HTTP_201_CREATED)
+def create_task(
+    payload: TaskCreateRequest,
+    user: dict = Depends(get_current_user),
+    biz: dict = Depends(require_business_access),
+):
+    try:
+        return create_task_service(
+            business_id=biz["id"],
+            user_id=user["id"],
+            title=payload.title,
+            description=payload.description,
+            source="ui",
+        )
+    except TransactionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.patch("/tasks/{task_id}")
+def update_task(
+    task_id: int,
+    payload: TaskUpdateRequest,
+    user: dict = Depends(get_current_user),
+    biz: dict = Depends(require_business_access),
+):
+    updates = payload.model_dump(exclude_unset=True)
+    try:
+        return update_task_service(
+            business_id=biz["id"],
+            user_id=user["id"],
+            task_id=task_id,
+            updates=updates,
+            source="ui",
+        )
+    except TransactionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/tasks/{task_id}/complete")
+def complete_task(
+    task_id: int,
+    user: dict = Depends(get_current_user),
+    biz: dict = Depends(require_business_access),
+):
+    try:
+        return complete_task_service(
+            business_id=biz["id"],
+            user_id=user["id"],
+            task_id=task_id,
+            source="ui",
+        )
+    except TransactionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/tasks/{task_id}/reopen")
+def reopen_task(
+    task_id: int,
+    user: dict = Depends(get_current_user),
+    biz: dict = Depends(require_business_access),
+):
+    try:
+        return reopen_task_service(
+            business_id=biz["id"],
+            user_id=user["id"],
+            task_id=task_id,
+            source="ui",
+        )
+    except TransactionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)

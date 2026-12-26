@@ -229,6 +229,18 @@ CREATE TABLE IF NOT EXISTS voice_connect_tickets (
     FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed')),
+    completed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_businesses_owner ON businesses(owner_id);
 CREATE INDEX IF NOT EXISTS idx_products_business ON products(business_id);
 CREATE INDEX IF NOT EXISTS idx_customers_business ON customers(business_id);
@@ -238,3 +250,4 @@ CREATE INDEX IF NOT EXISTS idx_audit_business ON audit_logs(business_id, created
 CREATE INDEX IF NOT EXISTS idx_dairy_business_month ON dairy_supplies(business_id, billing_month);
 CREATE INDEX IF NOT EXISTS idx_voice_messages_session ON voice_messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_voice_tickets_hash ON voice_connect_tickets(token_hash);
+CREATE INDEX IF NOT EXISTS idx_tasks_business_status ON tasks(business_id, status);

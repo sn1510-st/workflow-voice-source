@@ -10,6 +10,7 @@ WFV.state = {
   viewHistory: [],
   showWelcomeVoice: false,
   txFilter: 'all',
+  tasksFilter: 'all',
   wizardStep: 1,
   wizardType: 'retail',
   wizardProducts: [],
@@ -28,6 +29,7 @@ const NAV_ICONS = {
   history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>',
   droplet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
 };
 
 WFV.app = {
@@ -72,10 +74,15 @@ WFV.app = {
 
     this.showScreen('app');
     WFV.state.showWelcomeVoice = true;
+    WFV.state.viewHistory = [];
+    WFV.state.txFilter = 'all';
+    WFV.state.tasksFilter = 'all';
+    WFV.voice.stopContinuousMode(false);
+    WFV.voice.resetSessionContext();
     this.renderSidebar();
     WFV.voice.loadProviderConfig();
     WFV.voice.loadHistory();
-    this.switchView('overview');
+    this.switchView('overview', true);
   },
 
   bindAuthEvents() {
@@ -346,18 +353,37 @@ WFV.app = {
     document.getElementById('mobile-close-sidebar').addEventListener('click', () => document.getElementById('sidebar').classList.remove('open'));
     document.getElementById('logout-btn').addEventListener('click', async () => {
       WFV.voice.stopContinuousMode(false);
+      WFV.voice.resetSessionContext();
       await WFV.api.post('/api/auth/logout');
       WFV.state.user = null;
+      WFV.state.activeBusiness = null;
+      WFV.state.businesses = [];
+      WFV.state.viewHistory = [];
+      WFV.state.cachedProducts = [];
+      WFV.state.cachedCustomers = [];
+      WFV.state.txFilter = 'all';
+      WFV.state.tasksFilter = 'all';
       this.showScreen('auth');
     });
     document.getElementById('business-select').addEventListener('change', async (e) => {
       const id = Number(e.target.value);
-      const res = await WFV.api.post(`/api/businesses/${id}/activate`);
-      WFV.state.activeBusiness = res.active_business;
-      this.renderSidebar();
-      WFV.voice.loadHistory();
-      this.switchView('overview');
-      WFV.toast(`Switched to ${res.active_business.name}`);
+      try {
+        WFV.voice.stopContinuousMode(false);
+        WFV.voice.resetSessionContext();
+        const res = await WFV.api.post(`/api/businesses/${id}/activate`);
+        WFV.state.activeBusiness = res.active_business;
+        WFV.state.viewHistory = [];
+        WFV.state.cachedProducts = [];
+        WFV.state.cachedCustomers = [];
+        WFV.state.txFilter = 'all';
+        WFV.state.tasksFilter = 'all';
+        this.renderSidebar();
+        await WFV.voice.loadHistory();
+        this.switchView('overview', true);
+        WFV.toast(`Switched to ${res.active_business.name}`);
+      } catch (err) {
+        WFV.toast(err.message || 'Could not switch business.', 'error');
+      }
     });
     document.getElementById('add-business-btn').addEventListener('click', () => this.openNewBusinessModal());
     document.getElementById('quick-sale-btn').addEventListener('click', () => this.openQuickEntryModal());
@@ -375,8 +401,16 @@ WFV.app = {
     sel.innerHTML = WFV.state.businesses.map((b) => `<option value="${b.id}" ${b.id === biz.id ? 'selected' : ''}>${WFV.esc(b.name)}</option>`).join('');
     document.getElementById('biz-type-badge').textContent = `${biz.module_config.label} · ${biz.currency}`;
 
+    const navItems = [...(biz.module_config.nav || [])];
+    const hasBookingsOrTasks = navItems.some((item) => item.id === 'bookings' || item.id === 'tasks');
+    if (!hasBookingsOrTasks) {
+      const actIdx = navItems.findIndex((item) => item.id === 'activity');
+      const taskItem = { id: 'tasks', label: 'Tasks', icon: 'check' };
+      if (actIdx >= 0) navItems.splice(actIdx, 0, taskItem);
+      else navItems.push(taskItem);
+    }
     const nav = document.getElementById('sidebar-nav');
-    nav.innerHTML = biz.module_config.nav.map((item) => `
+    nav.innerHTML = navItems.map((item) => `
       <button class="nav-item ${WFV.state.currentView === item.id ? 'active' : ''}" data-nav="${item.id}" type="button">
         ${NAV_ICONS[item.icon] || NAV_ICONS.grid}
         <span>${WFV.esc(item.label)}</span>
@@ -387,6 +421,40 @@ WFV.app = {
         this.switchView(btn.getAttribute('data-nav'));
       });
     });
+  },
+
+  getAllowedSections(biz = WFV.state.activeBusiness) {
+    const allowed = new Set(['overview', 'tasks']);
+    if (!biz || !biz.module_config) return allowed;
+    const nav = biz.module_config.nav || [];
+    nav.forEach((item) => {
+      if (item && item.id) allowed.add(String(item.id));
+    });
+    return allowed;
+  },
+
+  navigateFromVoice(rawSection) {
+    const section = String(rawSection || '').trim().toLowerCase();
+    if (!section) return false;
+    if (section === '__back__' || section === 'back') {
+      this.goBackView();
+      return true;
+    }
+    if (section === 'settings') {
+      this.openSettingsModal();
+      return true;
+    }
+    const biz = WFV.state.activeBusiness;
+    const allowed = this.getAllowedSections(biz);
+    if (!allowed.has(section)) {
+      const label = (biz && biz.module_config && biz.module_config.label) || 'this business';
+      WFV.toast(`Section "${section}" is not available for ${label}.`, 'error');
+      return false;
+    }
+    if (WFV.state.currentView !== section) {
+      this.switchView(section);
+    }
+    return true;
   },
 
   goBackView() {
@@ -401,6 +469,11 @@ WFV.app = {
   async switchView(viewId, skipHistory = false) {
     const biz = WFV.state.activeBusiness;
     if (!biz) return;
+    const allowed = this.getAllowedSections(biz);
+    if (!allowed.has(viewId)) {
+      WFV.toast(`Section "${viewId}" is not available for ${biz.module_config.label}.`, 'error');
+      return;
+    }
     if (!skipHistory && WFV.state.currentView && WFV.state.currentView !== viewId) {
       WFV.state.viewHistory.push(WFV.state.currentView);
       if (WFV.state.viewHistory.length > 15) WFV.state.viewHistory.shift();
@@ -414,7 +487,8 @@ WFV.app = {
       inventory: ['Inventory', 'Real-time quantities, pricing, and low-stock alerts'],
       customers: ['Customers & Credit', 'Accounts, dues, and instant payment tracking'],
       dairy: ['Daily Supply', 'Milk deliveries and monthly customer billing accounts'],
-      bookings: ['Bookings & Tasks', 'Upcoming client visits and service schedule'],
+      bookings: ['Bookings & Tasks', 'Upcoming client visits, service schedule, and to-do items'],
+      tasks: ['Tasks', 'Track pending and completed follow-ups for this business'],
       reorder: ['Reorder List', 'Smart restocking list based on low-stock thresholds'],
       reports: ['Reports & Analytics', 'Interactive revenue, inventory, and expense insights'],
       activity: ['Audit Trail', 'Chronological record of voice and manual changes'],
@@ -475,8 +549,16 @@ WFV.app = {
         const res = await WFV.api.get(`/api/businesses/${biz.id}/dairy/supplies`);
         WFV.views.renderDairy(root, res);
       } else if (viewId === 'bookings') {
-        const res = await WFV.api.get(`/api/businesses/${biz.id}/bookings`);
-        WFV.views.renderBookings(root, res.items);
+        root.innerHTML = '<div class="panel ivory"><div class="muted">Loading bookings and tasks…</div></div>';
+        const [res, taskRes] = await Promise.all([
+          WFV.api.get(`/api/businesses/${biz.id}/bookings`),
+          WFV.api.get(`/api/businesses/${biz.id}/tasks`).then((d) => ({ items: d.items || [], error: '' })).catch((e) => ({ items: [], error: e.message || 'Could not load tasks.' })),
+        ]);
+        WFV.views.renderBookings(root, res.items, taskRes.items, taskRes.error);
+      } else if (viewId === 'tasks') {
+        root.innerHTML = '<div class="panel ivory"><div class="muted">Loading tasks…</div></div>';
+        const res = await WFV.api.get(`/api/businesses/${biz.id}/tasks`);
+        WFV.views.renderTasks(root, res.items || []);
       } else if (viewId === 'reorder') {
         const res = await WFV.api.get(`/api/businesses/${biz.id}/reorder`);
         WFV.views.renderReorder(root, res.items);
@@ -523,6 +605,9 @@ WFV.app = {
 
   async openQuickEntryModal(preset = {}) {
     await this._ensureEntities();
+    const biz = WFV.state.activeBusiness;
+    const features = (biz && biz.module_config && biz.module_config.features) || {};
+    const allowInv = Boolean(features.inventory);
     const prods = WFV.state.cachedProducts;
     const custs = WFV.state.cachedCustomers;
     const body = this.openModal('Quick Business Entry', `
@@ -532,8 +617,8 @@ WFV.app = {
             <select name="tx_type">
               <option value="sale" ${preset.tx_type === 'sale' ? 'selected' : ''}>Sale</option>
               <option value="payment" ${preset.tx_type === 'payment' ? 'selected' : ''}>Customer Payment</option>
-              <option value="purchase" ${preset.tx_type === 'purchase' ? 'selected' : ''}>Purchase / Restock</option>
-              <option value="inventory_adjust" ${preset.tx_type === 'inventory_adjust' ? 'selected' : ''}>Add Inventory</option>
+              ${allowInv ? `<option value="purchase" ${preset.tx_type === 'purchase' ? 'selected' : ''}>Purchase / Restock</option>` : ''}
+              ${allowInv ? `<option value="inventory_adjust" ${preset.tx_type === 'inventory_adjust' ? 'selected' : ''}>Add Inventory</option>` : ''}
               <option value="expense" ${preset.tx_type === 'expense' ? 'selected' : ''}>Business Expense</option>
             </select>
           </label>

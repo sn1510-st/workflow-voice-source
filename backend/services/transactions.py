@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from backend.database.connection import atomic_transaction, db_session
+from backend.services.business_config import has_business_feature
 
 
 class TransactionError(Exception):
@@ -113,9 +114,33 @@ def _find_customer(
     return None
 
 
+def _get_business_type(conn: sqlite3.Connection, business_id: int) -> str:
+    row = conn.execute("SELECT business_type FROM businesses WHERE id = ?", (business_id,)).fetchone()
+    if not row:
+        raise TransactionError("Business not found.", status_code=404)
+    return str(row["business_type"])
+
+
+def _require_business_feature(conn: sqlite3.Connection, business_id: int, feature: str, action_label: str) -> str:
+    biz_type = _get_business_type(conn, business_id)
+    if not has_business_feature(biz_type, feature):
+        raise TransactionError(
+            f"Feature '{feature}' is disabled for {biz_type} businesses; {action_label} is not allowed.",
+            status_code=403,
+            extra={"error": "feature_disabled", "feature": feature, "business_type": biz_type},
+        )
+    return biz_type
+
+
 def _sync_reorder_for_product(conn: sqlite3.Connection, business_id: int, product_row: sqlite3.Row, new_qty: float) -> None:
     """Keep reorder list automatically synchronized when stock drops below reorder level."""
     if product_row["is_service"]:
+        return
+    biz_row = conn.execute("SELECT business_type FROM businesses WHERE id = ?", (business_id,)).fetchone()
+    if not biz_row or not (
+        has_business_feature(str(biz_row["business_type"]), "inventory")
+        and has_business_feature(str(biz_row["business_type"]), "reordering")
+    ):
         return
     reorder_level = float(product_row["reorder_level"] or 0)
     existing = conn.execute(
@@ -175,6 +200,16 @@ def record_transaction(
     """Atomically record a transaction and update inventory, credit balances, reorder list, and audit log."""
 
     def _run(conn: sqlite3.Connection) -> Dict[str, Any]:
+        # 0. Server-side business feature validation
+        if tx_type == "inventory_adjust":
+            _require_business_feature(conn, business_id, "inventory", "adjusting inventory")
+        elif tx_type == "purchase":
+            _require_business_feature(conn, business_id, "inventory", "recording inventory purchases")
+        elif tx_type == "dairy_supply":
+            _require_business_feature(conn, business_id, "dairy_supply", "recording dairy supplies")
+        elif tx_type == "service_invoice":
+            _require_business_feature(conn, business_id, "service_bookings", "recording service invoices")
+
         # 1. Duplicate/retry prevention
         if idempotency_key:
             dup = conn.execute(
@@ -188,7 +223,11 @@ def record_transaction(
 
         # 2. Resolve optional product & customer within business scope
         product = _find_product(conn, business_id, product_id, product_name)
+        if product_id is not None and not product:
+            raise TransactionError("Product not found in this business.", status_code=404)
         customer = _find_customer(conn, business_id, customer_id, customer_name)
+        if customer_id is not None and not customer:
+            raise TransactionError("Customer not found in this business.", status_code=404)
 
         eff_date = tx_date or _today_str()
         eff_description = description
@@ -442,6 +481,14 @@ def correct_transaction(
         tx_type = tx["tx_type"]
         if tx_type == "undo":
             raise TransactionError("Undo entries cannot be edited directly.")
+        if tx_type == "inventory_adjust":
+            _require_business_feature(conn, business_id, "inventory", "correcting inventory adjustments")
+        elif tx_type == "purchase":
+            _require_business_feature(conn, business_id, "inventory", "correcting inventory purchases")
+        elif tx_type == "dairy_supply":
+            _require_business_feature(conn, business_id, "dairy_supply", "correcting dairy supplies")
+        elif tx_type == "service_invoice":
+            _require_business_feature(conn, business_id, "service_bookings", "correcting service invoices")
 
         meta = json.loads(tx["meta_json"] or "{}")
         corr_keys: List[str] = list(meta.get("correction_keys") or [])
@@ -789,6 +836,8 @@ def undo_last_transaction(
 def generate_reorder_list(business_id: int, user_id: Optional[int], source: str = "voice") -> List[Dict[str, Any]]:
     """Scan inventory for low-stock products and refresh the business reorder list atomically."""
     with atomic_transaction() as conn:
+        _require_business_feature(conn, business_id, "inventory", "generating a reorder list")
+        _require_business_feature(conn, business_id, "reordering", "generating a reorder list")
         low_products = conn.execute(
             """
             SELECT * FROM products
